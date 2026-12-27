@@ -1,0 +1,3 @@
+# Search engines only list the real address, never Cloudflare's own copies of the site
+https://:site.:account.workers.dev/*
+  X-Robots-Tag: noindex

@@ -1,0 +1,10 @@
+{
+  // How Cloudflare serves this site: the files as they are, with nothing to build
+  "name": "staying-outside-the-box",
+  "compatibility_date": "2026-12-27",
+  "assets": {
+    "directory": "./",
+    "html_handling": "auto-trailing-slash", // /page for page.html, and /folder/ for its index.html
+    "not_found_handling": "404-page"
+  }
+}
