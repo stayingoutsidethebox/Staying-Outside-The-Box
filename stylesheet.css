@@ -44,10 +44,13 @@
  *
  * 11) SLIDE-IN PAGE TRANSITION SYSTEM
  *     - #transitionContainer and JS-driven states
- *     - .homeJs / .otherJs / .noJs
+ *     - .otherJs / .noJs
  *
  * 12) REDUCED-MOTION ACCESSIBILITY
  *     - disables animated canvas + transitions when requested
+ *
+ * 13) ROOMS (CHAPTER BACKGROUNDS)
+ *     - the place behind each scene, faded in by Room.js
  *
  *  NOTE: Sections use /* #region ... *\/ for editor folding.
  *==============================================================*/
@@ -680,25 +683,11 @@ p:is(
  *   2) JS toggles classes on it:
  *        .ready     -> resting position (translateY(0))
  *        .slide-out -> leaving position (translateY(var(--SLIDE_DISTANCE)))
- *   3) html has either .homeJs or .otherJs depending on page type
+ *   3) html has either .otherJs (Boot.js), or .noJs without scripts
  *   4) .noJs disables all transforms for graceful fallback
  */
 
-/* Homepage: slides DOWN into view, OUT up */
-.homeJs #transitionContainer {
-  transform: translateY(-100%);
-  transition: transform 1s ease-in-out;
-}
-
-.homeJs #transitionContainer.ready {
-  transform: translateY(0);
-}
-
-.homeJs #transitionContainer.slide-out {
-  transform: translateY(-100%);
-}
-
-/* Other pages: slides UP into view, OUT down */
+/* Slides UP into view, OUT down */
 .otherJs #transitionContainer {
   transform: translateY(100vh);
   transition: transform 0.6s ease-in-out;
@@ -714,6 +703,9 @@ p:is(
 }
 
 /* No javascript fallback */
+/* Buttons and star controls do nothing without scripts. Every part of a chapter is already open */
+.noJs button, .noJs #debugBox { display: none; }
+
 .noJs #transitionContainer {
   transform: translateY(0) !important;
   transition: none !important;
@@ -744,6 +736,92 @@ p:is(
 }
 
 /* #endregion 12) REDUCED-MOTION ACCESSIBILITY */
+
+/* #region 13) ROOMS (CHAPTER BACKGROUNDS) */
+/*========================================*
+ *  13) ROOMS (CHAPTER BACKGROUNDS)
+ *========================================*
+ *  Room.js puts one layer here for each place in the chapter and
+ *  turns on the one being read. Each is kept dark and out of focus,
+ *  so the words stay easy to read.
+ */
+
+/* The rooms take over from the background the stars' canvas carries */
+.hasRooms #constellations { background-image: none; }
+
+#rooms {
+  position: fixed;
+  z-index: -2;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100lvh;
+  overflow: hidden;
+  background: #000;
+  pointer-events: none;
+}
+
+.room {
+  position: absolute;
+  inset: -3vmin;
+  opacity: 0;
+  background-position: center;
+  background-size: cover;
+  transition: opacity 2.5s ease-in-out;
+}
+.room.on { opacity: 1; }
+.room:not(.void):not(.storm) { filter: blur(5px); }
+
+.void { background-image: url("/Resources/Background.webp"); }
+.bedroom { background-image: linear-gradient(rgba(4, 6, 14, 0.62), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Bedroom.webp"); }
+.house { background-image: linear-gradient(rgba(12, 7, 0, 0.62), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Living Room.webp"); }
+.dusk { background-image: linear-gradient(rgba(70, 26, 0, 0.62), rgba(20, 0, 20, 0.82)), url("/Resources/Rift/Living Room.webp"); }
+.night { background-image: linear-gradient(rgba(0, 4, 18, 0.8), rgba(0, 0, 6, 0.9)), url("/Resources/Rift/Living Room.webp"); }
+.basement { background-image: linear-gradient(rgba(0, 2, 4, 0.6), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Basement.webp"); }
+.blood { background-image: linear-gradient(rgba(70, 0, 0, 0.68), rgba(16, 0, 0, 0.88)), url("/Resources/Rift/Basement.webp"); }
+
+/* One candle in the dark, never quite steady */
+.candle { background-image: radial-gradient(ellipse at 50% 62%, rgba(60, 24, 0, 0.42), rgba(0, 0, 0, 0.93) 68%), url("/Resources/Rift/Basement.webp"); }
+.candle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 62%, rgba(255, 140, 40, 0.16), rgba(0, 0, 0, 0) 55%);
+  animation: candle 5s ease-in-out infinite;
+}
+@keyframes candle { 0%, 100% { opacity: 0.9; } 18% { opacity: 0.55; } 26% { opacity: 1; } 47% { opacity: 0.7; } 63% { opacity: 1; } 74% { opacity: 0.6; } }
+
+/* Rain, and lightning a long way off: one soft swell of light, far under what's unsafe for the eyes */
+.storm { background-image: linear-gradient(#0b1220, #04060c 55%, #020304); }
+.storm::before {
+  content: "";
+  position: absolute;
+  inset: -30% -20%;
+  background: repeating-linear-gradient(100deg, rgba(150, 175, 215, 0) 0 11px, rgba(150, 175, 215, 0.1) 11px 12px, rgba(150, 175, 215, 0) 12px 31px);
+  -webkit-mask-image: repeating-linear-gradient(to bottom, #000 0 9vh, transparent 13vh 20vh);
+  mask-image: repeating-linear-gradient(to bottom, #000 0 9vh, transparent 13vh 20vh);
+  animation: rain 0.7s linear infinite;
+}
+@keyframes rain { to { transform: translate(-3.5vh, 20vh); } }
+.storm::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: radial-gradient(ellipse at 70% 0, rgba(150, 175, 235, 0.42), rgba(60, 80, 140, 0) 65%);
+  animation: lightning 11s ease-out infinite;
+}
+@keyframes lightning { 0%, 62% { opacity: 0; } 64% { opacity: 0.8; } 78%, 100% { opacity: 0; } }
+
+/* Only the room that's showing moves */
+.room:not(.on)::before, .room:not(.on)::after { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .room { transition: none; }
+  .room::before, .room::after { animation: none !important; }
+}
+
+/* #endregion 13) ROOMS (CHAPTER BACKGROUNDS) */
 
 #homepageBack {
 display:none;

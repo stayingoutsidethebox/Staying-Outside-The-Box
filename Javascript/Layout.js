@@ -81,7 +81,7 @@ function freezeAndSaveStarfield() {
   S = window.STARFIELD; // Re-alias in case Setup loads after this file on some pages
   if (!S) return;
 
-  S.isFrozen = true;
+  if (typeof S.setFrozen === "function") S.setFrozen(true);
 
   if (typeof S.saveStarfieldToStorage === "function") {
     S.saveStarfieldToStorage();
@@ -105,7 +105,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     freezeAndSaveStarfield();
   } else if (document.visibilityState === "visible") {
-    S.isFrozen = false;
+    if (typeof S.setFrozen === "function") S.setFrozen(false);
   }
 });
 
@@ -114,14 +114,24 @@ document.addEventListener("visibilitychange", () => {
 // This container receives slide-in/out classes in CSS.
 const getTransitionContainer = () => document.getElementById("transitionContainer");
 
-// Determine whether this page appears to be the homepage.
-// Used to decide longer animation timing.
-const isHomepage = () => !!document.querySelector("#menuButton");
+// Tell apart the pages with their own footer. (The homepage and the menu pages use Rift.js instead of this file.)
 const isPolicypage = () => !!document.querySelector("#policyBack");
 const is404page = () => !!document.querySelector("#controller");
 
-// Match CSS expectations: homepage is a longer slide than inner pages.
-const getSlideDurationSeconds = () => (isHomepage() ? 1.2 : 0.6);
+// Match CSS expectations.
+const getSlideDurationSeconds = () => 0.6;
+
+/* GROUP: Stored back address */
+// Storage can be blocked, so every use of it is allowed to fail.
+function readBackUrl() {
+  try { return localStorage.getItem("homepageBackUrl"); } catch { return null; }
+}
+function keepBackUrl(URL) {
+  try {
+    if (URL) localStorage.setItem("homepageBackUrl", URL);
+    else localStorage.removeItem("homepageBackUrl");
+  } catch {}
+}
 
 /* GROUP: Navigation type detection */
 // Detect whether this page was restored via back/forward (often bfcache).
@@ -244,13 +254,13 @@ window.addEventListener("load", () => {
   // If internal referrer exists, show back and store it for "back" keyword navigation.
   if (IS_INTERNAL_REFERRER && REFERRER) {
     BACK_LINK.style.display = "block";
-    localStorage.setItem("homepageBackUrl", REFERRER);
+    keepBackUrl(REFERRER);
     return;
   }
 
   // External/unknown referrer: hide and clear stored back URL.
   BACK_LINK.style.display = "none";
-  localStorage.removeItem("homepageBackUrl");
+  keepBackUrl(null);
 });
 
 /* #endregion 3) PAGE LOAD (SLIDE-IN + BACK BUTTON) */
@@ -271,7 +281,7 @@ window.addEventListener("pageshow", (EVENT) => {
   clearPendingTransitionTimers();
 
   S = window.STARFIELD;
-  if (S) S.isFrozen = false;
+  if (S && typeof S.setFrozen === "function") S.setFrozen(false);
 
   if (!isBackForwardNavigation(EVENT)) return;
 
@@ -305,9 +315,10 @@ function transitionTo(URL) {
 
   /* GROUP: "back" keyword support */
   if (URL === "back") {
-    const STORED_BACK_URL = localStorage.getItem("homepageBackUrl");
+    const STORED_BACK_URL = readBackUrl();
     if (!STORED_BACK_URL) {
       IS_TRANSITION_ACTIVE = false;
+      enableDocumentScroll();
       return;
     }
     URL = STORED_BACK_URL;
@@ -351,9 +362,10 @@ function transitionTo(URL) {
   // Safety net fallback (in case transitionend never fires)
   NAVIGATE_AFTER_SLIDE_TIMEOUT_ID = setTimeout(() => onDone(), DURATION_MS + 150);
 
-  // Freeze/save shortly before leaving (keeps canvas state stable)
+  // Keep the stars shortly before leaving. They go on moving until the page is gone, and the next page
+  // moves them on by the time that passed, so they never stop between the two.
   SAVE_BEFORE_LEAVE_TIMEOUT_ID = setTimeout(
-    freezeAndSaveStarfield,
+    () => window.STARFIELD?.keepForNextPage?.(),
     Math.max(0, DURATION_MS - 50)
   );
 }
@@ -450,6 +462,7 @@ DID_MOVE = false;
   }
 
   // Let new-tab / downloads behave normally
+  if (EVENT.metaKey || EVENT.ctrlKey || EVENT.shiftKey) return;
   if (ELEMENT.target === "_blank" || ELEMENT.hasAttribute("download")) return;
 
   // Let true external http(s) links behave normally
@@ -503,7 +516,7 @@ onDOMReady(() => {
  *====================================================================*/
 
 function injectGlobalFooter() {
-  if (is404page() || isPolicypage() || isHomepage()) return;
+  if (is404page() || isPolicypage()) return;
 
   const CONTAINER = getTransitionContainer();
   if (!CONTAINER) return;

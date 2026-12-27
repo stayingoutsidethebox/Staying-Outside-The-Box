@@ -1,283 +1,489 @@
-// Active Starfield: owns physics, rendering, and pointer input.           // File purpose
-// Requires Starfield Setup.js to have created window.STARFIELD and canvas state. // Dependency note
+// Active Starfield: the starfield engine. Owns state, physics, rendering, pointer math, and the loop.
+// Runs inside a Web Worker on an OffscreenCanvas, started by Starfield Setup.js.
+// Workers can't see the page (no window/document/localStorage), so ALL input arrives as messages (region 6).
+// If OffscreenCanvas is unsupported, Setup loads this file on the main thread instead (same message path).
 
-/*======================================================================  // Big section divider
- *  MENU                                                                  // Table of contents
+/*======================================================================
+ *  MENU
  *----------------------------------------------------------------------
- *  0) PERF HELPERS                                                        // Perf + shared helpers
- *  1) PHYSICS                                                             // Forces + movement
- *  2) RENDERING                                                           // Drawing stars + links + ring
- *  3) USER INPUT                                                          // Mouse/touch input -> speed + poke
- *====================================================================*/   // End menu block
+ *  0) ENGINE STATE + HELPERS
+ *     - State, keyboard impulses, utilities, the star image
+ *  1) PHYSICS
+ *     - Forces + movement
+ *  2) RENDERING
+ *     - Drawing stars + links + ring
+ *  3) USER INPUT
+ *     - Pointer events (sent by Setup) -> speed + poke
+ *  4) INIT: RESTORE OR CREATE STARS
+ *     - Adopt saved stars or build fresh ones
+ *  5) RESIZE + ANIMATION LOOP
+ *     - Canvas sizing, scaling, loop, snapshots
+ *  6) MESSAGES
+ *     - Setup <-> engine message handling
+ *====================================================================*/
+
+// Wrap the engine so its names (S, KEYBOARD, helpers) never clash with page globals
+// when the main-thread fallback loads this file as a normal <script>.
+(function STARFIELD_ENGINE() {
 
 
-/*======================================================================  // Region divider
- * #region 0) PERF HELPERS                                                // Start region 0
- *====================================================================*/   // Divider
+/*======================================================================
+ * #region 0) ENGINE STATE + HELPERS
+ *====================================================================*/
 
-/* GROUP: Shared state alias */                                           // Group label
-// Grab the shared STARFIELD state created by Starfield Setup.js.          // Explanation
-var S = window.STARFIELD;                                                 // Local alias to global STARFIELD (can be undefined on pages without starfield)
+/* GROUP: Where are we running? */
+// True inside the Web Worker, false when Setup loaded us on the main thread as a fallback.
+const IS_WORKER =
+  typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope; // Only workers have WorkerGlobalScope
 
-/* GROUP: Debug refs cached (NOT on STARFIELD) */                         // Group label
-// Cache debug element references so we don't query the DOM every frame.   // Why we cache
-const DBG = {                                                             // Debug element bucket
+/* GROUP: Engine state */
+// The engine's own STARFIELD state. In the worker this is NOT window.STARFIELD
+// (the worker can't see the page); Setup only reaches it through messages.
+const S = {};
 
-  // Displays a sample value (frame ms) for quick sanity checks.           // Debug meaning
-  misc: null,                                                             // DOM element ref (or null)
+/* GROUP: Canvas wiring (filled by the INIT message) */
+// OffscreenCanvas in the worker, or the real <canvas> in the fallback.
+S.constellationCanvas = null;
 
-  // Displays pointer ring timer.                                          // Debug meaning
-  circle: null,                                                           // DOM element ref (or null)
+// 2D drawing context for the canvas above.
+S.drawingContext = null;
 
-  // Displays pointer speed energy.                                        // Debug meaning
-  speed: null,                                                            // DOM element ref (or null)
+// Record whether canvas drawing is actually available.
+S.isCanvasReady = false;
 
-  // Displays poke timer.                                                  // Debug meaning
-  poke: null                                                              // DOM element ref (or null)
-};                                                                        // End debug bucket
+// Track whether the simulation should pause (Setup sends FREEZE on page hide/transition).
+S.isFrozen = false;
 
-// Look up optional debug elements (they don't exist on most pages).       // Note
-DBG.misc = document.getElementById("dbgMisc");                            // Cache misc readout element
-DBG.circle = document.getElementById("dbgCircle");                        // Cache ring timer readout element
-DBG.speed = document.getElementById("dbgSpeed");                          // Cache pointer speed readout element
-DBG.poke = document.getElementById("dbgPoke");                            // Cache poke timer readout element
+// True when the page has debug readouts (404 page), so we post DEBUG values each frame.
+S.wantsDebug = false;
 
-/* GROUP: Sprite stars (WebP) */                                          // Group label
-// Hold sprite loading state so rendering can bail until the image is ready. // Why we track load state
-const STAR_SPRITES = {                                                    // Sprite load state container
+/* GROUP: Pointer state (pointer events update these) */
+// Track the current pointer X position in client coordinates.
+S.pointerClientX = 0;
 
-  // True once the star image is fully loaded.                             // Meaning
-  ready: false,                                                           // Loading gate
+// Track the current pointer Y position in client coordinates.
+S.pointerClientY = 0;
 
-  // The Image() object used by drawImage().                               // Meaning
-  img: null                                                               // Image reference
-};                                                                        // End sprite state
+// Track the last pointer timestamp baseline in "perf-style ms".
+S.lastPointerTimeMs = 0;
 
-// Load the star sprite immediately so it is ready by the time rendering starts. // Why IIFE exists
-(function loadStarSpriteNow() {                                           // IIFE: runs once at parse time
+// Track the current pointer speed in normalized "energy" units.
+S.pointerSpeedUnits = 0;
 
-  // Create a new image object for the star sprite.                        // Create Image()
-  const IMG = new Image();                                                // Image instance used by canvas
+// Track the poke impulse timer used by the poke burst effect.
+S.pokeImpulseTimer = 0;
 
-  // Hint: decode image off the main thread if possible.                   // Browser decode hint
-  IMG.decoding = "async";                                                 // Ask browser to decode asynchronously
+// Track the ring timer used to animate the pointer ring.
+S.pointerRingTimer = 0;
 
-  // Hint: start loading immediately.                                      // Browser loading hint
-  IMG.loading = "eager";                                                  // Prefer immediate fetch
+/* GROUP: Canvas metrics (resize updates these) */
+// Track current canvas pixel width used for physics + drawing.
+S.canvasWidth = 0;
 
-  // Mark sprite as ready once the image loads successfully.               // Onload handler purpose
-  IMG.onload = () => { STAR_SPRITES.ready = true; };                      // Flip ready flag on success
+// Track current canvas pixel height used for physics + drawing.
+S.canvasHeight = 0;
 
-  // Mark sprite as not ready if the image fails to load.                  // Onerror handler purpose
-  IMG.onerror = () => { STAR_SPRITES.ready = false; };                    // Keep ready false on error
+// Track a "screen size" proxy used for scaling (width + height).
+S.screenPerimeter = 0;
 
-  // Provide the sprite URL (starts the network request).                  // Begin fetch
-  IMG.src = "/Resources/Star.webp";                                       // Sprite path
+// Track the scale-up factor used to grow values on large screens.
+S.screenScaleUp = 0;
 
-  // Store the image object for later drawing.                             // Persist reference
-  STAR_SPRITES.img = IMG;                                                 // Save image into sprite state
-})();                                                                     // Invoke immediately
+// Track the scale-down factor used to normalize values on small screens.
+S.screenScaleDown = 0;
 
-/* GROUP: Link throttle state */                                          // Group label
-// Count frames so we can rebuild link geometry every N frames.            // Why LINK_FRAME exists
-let LINK_FRAME = 0;                                                       // Frame counter for link throttling
+// Track the computed maximum number of stars allowed for this screen size.
+S.starCountLimit = 0;
 
-// Flag used to force an immediate link rebuild (ex: fast pointer movement). // Why LINKS_DIRTY exists
-let LINKS_DIRTY = true;                                                   // Start dirty so first frame builds links
+// Track the computed maximum link distance for this screen size.
+S.maxLinkDistance = 0;
 
-/* GROUP: Links fade near the edges */                                    // Group label
-// Faster edge fade helper for links (keeps rendering logic light).        // Why this helper exists
-function getEdgeFadeFactorFast(STAR) {                                    // Returns 0..1 fade for link brightness
+// Track the current target link distance (lets physics animate link distance smoothly).
+S.goalLinkDistance = 0;
 
-  // Approximate star "radius" based on how large it draws on screen.      // Why we compute radius
-  const STAR_RADIUS = (STAR.whiteValue * 2 + STAR.size) || 0;             // Star padding radius (safe fallback 0)
+// Track the timer used to rebuild links after certain effects.
+S.linkRebuildTimer = 0;
 
-  // Measure padded distance to each edge (radius avoids visible popping at wrap). // Explanation
-  const DIST_LEFT = STAR.x + STAR_RADIUS;                                 // Distance to left edge including radius
+/* GROUP: Precomputed physics scaling powers */
+// Store scaling multipliers so physics stays screen-consistent.
+// Resize writes these, physics reads them each frame.
+S.screenScalePowers = {
+
+  // Scales attraction radius math for larger screens.
+  attractionGradient: 1,
+
+  // Scales repulsion radius math for larger screens.
+  repulsionGradient: 1,
+
+  // Scales attraction falloff curve shaping.
+  attractionShape: 1,
+
+  // Scales repel falloff curve shaping.
+  repulsionShape: 1,
+
+  // Scales attraction force strength across screens.
+  attractionForce: 1,
+
+  // Scales repulsion force strength across screens.
+  repulsionForce: 1,
+
+  // Scales the global momentum clamp across screens.
+  forceClamp: 1
+};
+
+/* GROUP: Slider settings */
+// Defaults only; Setup owns the sliders and sends the real values (INIT + SETTINGS messages).
+S.interactionSettings = {
+  attractStrength: 50,
+  attractRadius: 50,
+  attractScale: 5,
+  clamp: 5,
+  repelStrength: 50,
+  repelRadius: 50,
+  repelScale: 5,
+  pokeStrength: 5
+};
+
+/* GROUP: Star storage */
+// Store the active star objects array.
+S.starList = [];
+
+// Saved stars/meta from localStorage (sent in INIT), held until the canvas has a usable size.
+S.pendingSave = null;
+
+// Last time we posted a SNAPSHOT back to Setup for saving.
+S.lastSnapshotMs = 0;
+
+/* GROUP: Bootstrap guards */
+// Prevent starting the animation loop more than once.
+S.hasAnimationLoopStarted = false;
+
+// Prevent restoring/creating stars more than once.
+S.hasStarsInitialized = false;
+
+/* GROUP: Keyboard impulses */
+// One-frame forces from Keyboard Starfield.js (arrive as KEYBOARD messages).
+// Physics reads these each frame, then resets the one-shot ones.
+const KEYBOARD = {
+
+  // Multiply star passive velocity X by this factor (ex: slow/fast modes).
+  multX: 1,
+
+  // Multiply star passive velocity Y by this factor (ex: slow/fast modes).
+  multY: 1,
+
+  // Add a global drift impulse on X (ex: WASD movement).
+  addX: 0,
+
+  // Add a global drift impulse on Y (ex: WASD movement).
+  addY: 0,
+
+  // Paddles: X position (0..100 style "percent" space the pong paddles use).
+  paddlesX: 50,
+
+  // Paddles: Y position (0..100 style "percent" space the pong paddles use).
+  paddlesY: 50,
+
+  // Paddles: timer that keeps paddles "active" briefly after input.
+  paddlesTimer: 0,
+
+  // When true, magnet targets pointer instead of quadrant coordinates.
+  magnetPointer: false,
+
+  // Magnet target X in percent space (0..100).
+  magnetX: 0,
+
+  // Magnet target Y in percent space (0..100).
+  magnetY: 0
+};
+
+/* GROUP: Time base */
+// Return a high-resolution timestamp in milliseconds when possible.
+S.getNowMs = function getNowMs() {
+
+  // Prefer performance.now() for stable frame deltas (exists in workers too).
+  if (typeof performance !== "undefined" && performance.now) return performance.now();
+
+  // Fallback to Date.now() when performance.now is unavailable.
+  return Date.now();
+};
+
+/* GROUP: Pointer timestamp normalization */
+/**
+ * Convert pointer event timestamps into the same "perf-style ms" space as performance.now().
+ * Setup sends epoch-style ms (the worker's clock starts at a different time than the page's),
+ * and some browsers provide epoch-style timestamps anyway; this normalizes both.
+ */
+S.normalizePointerTimestampMs = function normalizePointerTimestampMs(RAW_TIMESTAMP) {
+
+  // If missing/invalid, use "now" so time deltas stay safe.
+  if (!Number.isFinite(RAW_TIMESTAMP) || RAW_TIMESTAMP <= 0) return S.getNowMs();
+
+  // Epoch ms is usually huge (ex: 1700000000000).
+  // If we detect epoch-style values, translate to perf-space when possible.
+  if (RAW_TIMESTAMP > 1e12) {
+
+    // Use timeOrigin to convert epoch ms into performance.now() space.
+    if (typeof performance !== "undefined" && Number.isFinite(performance.timeOrigin)) {
+      return RAW_TIMESTAMP - performance.timeOrigin;
+    }
+
+    // If timeOrigin is unavailable, fall back to "now".
+    return S.getNowMs();
+  }
+
+  // Otherwise it already looks like performance.now() space.
+  return RAW_TIMESTAMP;
+};
+
+/* GROUP: Random helpers */
+// Return a random float between MIN_VALUE and MAX_VALUE.
+S.randomBetween = (MIN_VALUE, MAX_VALUE) =>
+  Math.random() * (MAX_VALUE - MIN_VALUE) + MIN_VALUE;
+
+/* GROUP: Talking back to Setup */
+// Worker: postMessage to the page. Fallback: call Setup's handler directly.
+function postToMain(MESSAGE) {
+  if (IS_WORKER) self.postMessage(MESSAGE);
+  else if (self.STARFIELD) self.STARFIELD.handleEngineMessage(MESSAGE);
+}
+
+/* GROUP: Sprite stars (WebP) */
+// Hold sprite loading state so rendering can bail until the image is ready.
+const STAR_SPRITES = {
+
+  // True once the star image is fully loaded.
+  ready: false,
+
+  // The ImageBitmap used by drawImage().
+  img: null,
+
+  // True while it's downloading (so it's only asked for once).
+  loading: false
+};
+
+// Load the star sprite as soon as INIT says where it is (its versioned address), so it's ready by the
+// time rendering starts. Workers have no Image(), so fetch the file and decode it into an ImageBitmap.
+function loadStarSprite(URL) {
+  if (STAR_SPRITES.img || STAR_SPRITES.loading) return;                   // Once is enough
+  STAR_SPRITES.loading = true;
+  fetch(URL || "/Resources/Star.webp")                                    // Sprite path (same origin as the worker)
+    .then((RESPONSE) => {                                                 // Check the download
+      if (!RESPONSE.ok) throw new Error("HTTP " + RESPONSE.status);       // Treat 404 etc. as a failure
+      return RESPONSE.blob();                                             // Raw image bytes
+    })
+    .then((BLOB) => createImageBitmap(BLOB))                              // Decode off the render path
+    .then((BITMAP) => {                                                   // Decoded and ready
+      STAR_SPRITES.img = BITMAP;                                          // Save bitmap into sprite state
+      STAR_SPRITES.ready = true;                                          // Flip ready flag on success
+    })
+    .catch((ERROR) => {                                                   // Download or decode failed
+      STAR_SPRITES.ready = false;                                         // Keep ready false on error
+      STAR_SPRITES.loading = false;                                       // A later INIT can try again
+      console.warn("Could not load star sprite:", ERROR);                 // Say why stars aren't drawing
+    });
+}
+
+/* GROUP: Link throttle state */
+// Count frames so we can rebuild link geometry every N frames.
+let LINK_FRAME = 0;
+
+// Flag used to force an immediate link rebuild (ex: fast pointer movement).
+let LINKS_DIRTY = true;
+
+/* GROUP: Links fade near the edges */
+// Faster edge fade helper for links (keeps rendering logic light).
+function getEdgeFadeFactorFast(STAR) {
+
+  // Approximate star "radius" based on how large it draws on screen.
+  const STAR_RADIUS = (STAR.whiteValue * 2 + STAR.size) || 0;
+
+  // Measure padded distance to each edge (radius avoids visible popping at wrap).
+  const DIST_LEFT = STAR.x + STAR_RADIUS;
   const DIST_RIGHT = (S.canvasWidth + STAR_RADIUS) - STAR.x;              // Distance to right edge including radius
   const DIST_TOP = STAR.y + STAR_RADIUS;                                  // Distance to top edge including radius
   const DIST_BOTTOM = (S.canvasHeight + STAR_RADIUS) - STAR.y;            // Distance to bottom edge including radius
 
-  // Find the closest edge distance (the "most at risk" direction).        // Why min
-  const MIN_EDGE_DISTANCE = Math.min(DIST_LEFT, DIST_RIGHT, DIST_TOP, DIST_BOTTOM); // Closest edge distance
+  // Find the closest edge distance (the "most at risk" direction).
+  const MIN_EDGE_DISTANCE = Math.min(DIST_LEFT, DIST_RIGHT, DIST_TOP, DIST_BOTTOM);
 
-  // Define fade band width (cap it so it stays cheap).                    // Fade band logic
-  const FADE_BAND = Math.min(90, S.screenPerimeter * 0.03) || 1;          // Fade band size (never 0)
+  // Define fade band width (cap it so it stays cheap).
+  const FADE_BAND = Math.min(90, S.screenPerimeter * 0.03) || 1;
 
-  // Convert closest distance into 0..1 fade factor.                       // Normalize into [0,1]
+  // Convert closest distance into 0..1 fade factor.
   const T =
     MIN_EDGE_DISTANCE <= 0 ? 0 :                                          // At/over edge => fully faded
     MIN_EDGE_DISTANCE >= FADE_BAND ? 1 :                                  // Safely inside => full strength
     (MIN_EDGE_DISTANCE / FADE_BAND);                                      // Otherwise scale proportionally
 
-  // Square for quick easing (cheap “smooth-ish” curve).                   // Fast easing
-  return T * T;                                                           // Ease-in curve
-}                                                                          // End helper
+  // Square for quick easing (cheap "smooth-ish" curve).
+  return T * T;
+}
 
-/* GROUP: Time scaling helpers */                                         // Group label
-// Define how many ms one 60fps frame represents (conversion constant).    // Explanation
-const SIXTY_FPS_FRAME_MS = 1000 / 60;                                     // 16.666...ms per frame
+/* GROUP: Time scaling helpers */
+// Define how many ms one 60fps frame represents (conversion constant).
+const SIXTY_FPS_FRAME_MS = 1000 / 60;
 
-// Clamp dt (ms) to prevent tab-sleep teleports and clock weirdness.       // Why we clamp dt
-function clampDtMs(DT_MS) {                                               // Returns safe dt in ms
+// Clamp dt (ms) to prevent tab-sleep teleports and clock weirdness.
+function clampDtMs(DT_MS) {
 
-  // Prevent negative dt (clock weirdness) from producing inverted updates. // Explanation
-  if (DT_MS < 0) return 0;                                                // Negative dt becomes 0
+  // Prevent negative dt (clock weirdness) from producing inverted updates.
+  if (DT_MS < 0) return 0;
 
-  // Cap dt so tab sleep / lag spikes don't cause massive forces and teleports. // Explanation
-  if (DT_MS > 50) return 50;                                              // Cap at ~3 frames @ 60fps
+  // Cap dt so tab sleep / lag spikes don't cause massive forces and teleports.
+  if (DT_MS > 50) return 50;
 
-  // Return dt unchanged when it is in a safe range.                       // Explanation
-  return DT_MS;                                                           // Safe dt
-}                                                                          // End clamp
+  // Return dt unchanged when it is in a safe range.
+  return DT_MS;
+}
 
-// Convert a per-frame decay constant into a time-based decay.             // Why we convert
-function decayPerFrameToDt(BASE_PER_FRAME, DT_FRAMES) {                   // Converts per-frame decay to variable FPS
-  // Example: 0.98 per frame becomes 0.98^DT_FRAMES for variable FPS.      // Explanation
-  return Math.pow(BASE_PER_FRAME, DT_FRAMES);                             // Exponentiate by frame count
-}                                                                          // End decay converter
+// Convert a per-frame decay constant into a time-based decay.
+function decayPerFrameToDt(BASE_PER_FRAME, DT_FRAMES) {
+  // Example: 0.98 per frame becomes 0.98^DT_FRAMES for variable FPS.
+  return Math.pow(BASE_PER_FRAME, DT_FRAMES);
+}
 
-/* #endregion 0) PERF HELPERS */                                          // End region 0
+/* #endregion 0) ENGINE STATE + HELPERS */
 
 
 
-/*======================================================================  // Region divider
- * #region 1) PHYSICS                                                     // Start region 1
- *====================================================================*/   // Divider
+/*======================================================================
+ * #region 1) PHYSICS
+ *====================================================================*/
 
-/* GROUP: Physics entry point */                                          // Group label
-// Decide how each star should move.                                       // High-level purpose
-S.updateStarPhysics = function updateStarPhysics() {                      // Install physics function onto STARFIELD
+/* GROUP: Physics entry point */
+// Decide how each star should move.
+S.updateStarPhysics = function updateStarPhysics() {
 
-  // Bail early if we have no stars to simulate.                           // Guard
-  if (!S.starList.length) return;                                         // Nothing to do
+  // Bail early if we have no stars to simulate.
+  if (!S.starList.length) return;
 
-  // Sample time from Setup helper (performance.now when possible).        // Time source
-  const NOW_MS = S.getNowMs();                                            // Current time (ms)
+  // Sample time from Setup helper (performance.now when possible).
+  const NOW_MS = S.getNowMs();
 
-  // Mark start time for per-frame debug timing.                           // For debug time measurement
-  const FRAME_START_MS = NOW_MS;                                          // Start timestamp for this frame
+  // Mark start time for per-frame debug timing.
+  const FRAME_START_MS = NOW_MS;
 
-  // Use previous timestamp, or default to NOW on first frame.             // Last time fallback
-  const LAST_PHYSICS_MS = S.lastPhysicsMs || NOW_MS;                      // Last physics timestamp
+  // Use previous timestamp, or default to NOW on first frame.
+  const LAST_PHYSICS_MS = S.lastPhysicsMs || NOW_MS;
 
-  // Compute elapsed time and clamp to avoid huge simulation jumps.        // dt computation
-  const DT_MS = clampDtMs(NOW_MS - LAST_PHYSICS_MS);                      // Safe delta time in ms
+  // Compute elapsed time and clamp to avoid huge simulation jumps.
+  const DT_MS = clampDtMs(NOW_MS - LAST_PHYSICS_MS);
 
-  // Store this frame's timestamp for next update.                         // Persist last time
-  S.lastPhysicsMs = NOW_MS;                                               // Save timestamp
+  // Store this frame's timestamp for next update.
+  S.lastPhysicsMs = NOW_MS;
 
-  // Normalize elapsed time into “60fps frames”.                           // Convert dt into frame units
+  // Normalize elapsed time into "60fps frames".
   const DT_FRAMES = DT_MS / SIXTY_FPS_FRAME_MS;                           // dt in "frames"
 
-  // Bail if dt is zero so we don't waste work.                            // Guard
-  if (DT_FRAMES <= 0) return;                                             // No time passed
+  // Bail if dt is zero so we don't waste work.
+  if (DT_FRAMES <= 0) return;
 
-  /* GROUP: Ranges + settings */                                          // Group label
-  // Define maximum range where pointer forces can affect stars.           // Influence radius
-  const INFLUENCE_RANGE = S.screenPerimeter * 0.2;                        // Range scales with screen
+  /* GROUP: Ranges + settings */
+  // Define maximum range where pointer forces can affect stars.
+  const INFLUENCE_RANGE = S.screenPerimeter * 0.2;
 
-  // Precompute squared range for cheap comparisons.                       // Optimization
-  const INFLUENCE_RANGE_SQ = INFLUENCE_RANGE * INFLUENCE_RANGE;           // Range squared
+  // Precompute squared range for cheap comparisons.
+  const INFLUENCE_RANGE_SQ = INFLUENCE_RANGE * INFLUENCE_RANGE;
 
-  // Local distance threshold for wrap vs bounce behavior.                 // Wrap/bounce threshold
-  const WRAP_DISTANCE_SQ = 200 * 200;                                     // 200px squared
+  // Local distance threshold for wrap vs bounce behavior.
+  const WRAP_DISTANCE_SQ = 200 * 200;
 
-  // Grab UI-tunable settings.                                             // Settings alias
-  const SETTINGS = S.interactionSettings;                                 // Slider-driven settings
+  // Grab UI-tunable settings.
+  const SETTINGS = S.interactionSettings;
 
-  // Grab precomputed screen scaling powers.                               // Scaling alias
-  const SCALE = S.screenScalePowers;                                      // Screen scaling multipliers
+  // Grab precomputed screen scaling powers.
+  const SCALE = S.screenScalePowers;
 
-  /* GROUP: Time-based decays */                                          // Group label
-  // Convert legacy “per frame” decays into time-based multipliers.        // Explanation
-  const MOMENTUM_DECAY = decayPerFrameToDt(0.98, DT_FRAMES);              // Momentum decay per dt
+  /* GROUP: Time-based decays */
+  // Turn each "per frame at 60 FPS" decay into one for this frame's real length.
+  const MOMENTUM_DECAY = decayPerFrameToDt(0.98, DT_FRAMES);
   const WHITE_DECAY = decayPerFrameToDt(0.98, DT_FRAMES);                 // White flash decay per dt
   const POINTER_SPEED_DECAY = decayPerFrameToDt(0.5, DT_FRAMES);          // Pointer energy decay per dt
   const RING_DECAY = decayPerFrameToDt(0.95, DT_FRAMES);                  // Ring timer decay per dt
   const POKE_DECAY = decayPerFrameToDt(0.85, DT_FRAMES);                  // Poke timer decay per dt
 
-  /* GROUP: Update each star */                                           // Group label
+  /* GROUP: Update each star */
   for (const STAR of S.starList) {                                        // Iterate all stars
 
-    // Prevent paddle bounce and normal bounce from fighting each other.   // Why flag exists
-    let DID_BOUNCE = false;                                               // Whether we already bounced this frame
+    // Prevent paddle bounce and normal bounce from fighting each other.
+    let DID_BOUNCE = false;
 
-    // Compute pointer delta vector (pointer minus star).                  // Delta vector
-    const POINTER_DELTA_X = S.pointerClientX - STAR.x;                    // dx to pointer
+    // Compute pointer delta vector (pointer minus star).
+    const POINTER_DELTA_X = S.pointerClientX - STAR.x;
     const POINTER_DELTA_Y = S.pointerClientY - STAR.y;                    // dy to pointer
 
-    // Compute squared distance for range checks.                          // Distance squared
+    // Compute squared distance for range checks.
     const DISTANCE_TO_POINTER_SQ =
       POINTER_DELTA_X * POINTER_DELTA_X + POINTER_DELTA_Y * POINTER_DELTA_Y; // dx^2 + dy^2
 
-    /* GROUP: Proximity-only forces */                                    // Group label
+    /* GROUP: Proximity-only forces */
     if (DISTANCE_TO_POINTER_SQ < INFLUENCE_RANGE_SQ) {                    // Only compute expensive forces in range
 
-      // Compute true distance and add epsilon to prevent divide-by-zero.  // Safe sqrt
-      const DISTANCE_TO_POINTER = Math.sqrt(DISTANCE_TO_POINTER_SQ) + 0.0001; // Distance + epsilon
+      // Compute true distance and add epsilon to prevent divide-by-zero.
+      const DISTANCE_TO_POINTER = Math.sqrt(DISTANCE_TO_POINTER_SQ) + 0.0001;
 
-      // Normalize delta into a unit vector toward pointer.                // Unit direction
-      const UNIT_TO_POINTER_X = POINTER_DELTA_X / DISTANCE_TO_POINTER;    // ux
+      // Normalize delta into a unit vector toward pointer.
+      const UNIT_TO_POINTER_X = POINTER_DELTA_X / DISTANCE_TO_POINTER;
       const UNIT_TO_POINTER_Y = POINTER_DELTA_Y / DISTANCE_TO_POINTER;    // uy
 
-      /* GROUP: Attraction */                                             // Group label
-      // Convert distance into 0..1 gradient inside attraction radius.     // Gradient mapping
+      /* GROUP: Attraction */
+      // Convert distance into 0..1 gradient inside attraction radius.
       let ATTRACTION_GRADIENT =
         1 - (DISTANCE_TO_POINTER / ((SETTINGS.attractRadius * SCALE.attractionGradient) || 1)); // Invert normalized distance
 
-      // Clamp so it never goes negative outside radius.                   // Clamp
-      ATTRACTION_GRADIENT = Math.max(0, ATTRACTION_GRADIENT);             // 0..1
+      // Clamp so it never goes negative outside radius.
+      ATTRACTION_GRADIENT = Math.max(0, ATTRACTION_GRADIENT);
 
-      // Shape attraction falloff curve.                                   // Curve shaping
-      const ATTRACTION_SHAPE = Math.pow(                                 // Exponent curve
+      // Shape attraction falloff curve.
+      const ATTRACTION_SHAPE = Math.pow(
         ATTRACTION_GRADIENT,                                             // Base gradient
         Math.max(0.1, (SETTINGS.attractScale * SCALE.attractionShape)) // Exponent (never below 0.1)
       );
 
-      // Compute attraction force (settings + screen scale + pointer energy + shape). // Force composition
+      // Compute attraction force (settings + screen scale + pointer energy + shape).
       const ATTRACTION_FORCE =
         (SETTINGS.attractStrength * SCALE.attractionForce) *  // Base strength scaled
         S.pointerSpeedUnits *                                            // Pointer energy multiplier
         ATTRACTION_SHAPE;                                                // Curve-shaped falloff
 
-      /* GROUP: Repulsion */                                              // Group label
-      // Convert distance into 0..1 gradient inside repulsion radius.      // Gradient mapping
+      /* GROUP: Repulsion */
+      // Convert distance into 0..1 gradient inside repulsion radius.
       let REPULSION_GRADIENT =
         1 - (DISTANCE_TO_POINTER / ((SETTINGS.repelRadius * SCALE.repulsionGradient) || 1)); // Invert normalized distance
 
-      // Clamp so it never goes negative outside radius.                   // Clamp
-      REPULSION_GRADIENT = Math.max(0, REPULSION_GRADIENT);               // 0..1
+      // Clamp so it never goes negative outside radius.
+      REPULSION_GRADIENT = Math.max(0, REPULSION_GRADIENT);
 
-      // Shape repulsion falloff curve.                                    // Curve shaping
-      const REPULSION_SHAPE = Math.pow(                                   // Exponent curve
+      // Shape repulsion falloff curve.
+      const REPULSION_SHAPE = Math.pow(
         REPULSION_GRADIENT,                                               // Base gradient
         Math.max(0.1, (SETTINGS.repelScale * SCALE.repulsionShape))                        // Exponent (never below 0.1)
       );
 
-      // Compute repulsion force (settings + screen scale + pointer energy + shape). // Force composition
+      // Compute repulsion force (settings + screen scale + pointer energy + shape).
       const REPULSION_FORCE =
         (SETTINGS.repelStrength * SCALE.repulsionForce) *      // Base strength scaled
         S.pointerSpeedUnits *                                             // Pointer energy multiplier
         REPULSION_SHAPE;                                                  // Curve-shaped falloff
 
-      /* GROUP: Poke */                                                   // Group label
-      // Define poke radius as a fraction of screen size.                  // Poke radius definition
-      const POKE_RADIUS = S.screenPerimeter * 0.2;                        // Poke reach scales with screen
+      /* GROUP: Poke */
+      // Define poke radius as a fraction of screen size.
+      const POKE_RADIUS = S.screenPerimeter * 0.2;
 
-      // Convert distance into 0..1 poke gradient inside poke radius.      // Gradient mapping
-      const POKE_GRADIENT = 1 - (DISTANCE_TO_POINTER / POKE_RADIUS);      // Inverted normalized distance
+      // Convert distance into 0..1 poke gradient inside poke radius.
+      const POKE_GRADIENT = 1 - (DISTANCE_TO_POINTER / POKE_RADIUS);
 
-      // Shape poke so it ramps sharply near pointer.                      // Curve shaping
-      const POKE_SHAPE = Math.pow(Math.max(0, POKE_GRADIENT), 2);         // Clamp then square
+      // Shape poke so it ramps sharply near pointer.
+      const POKE_SHAPE = Math.pow(Math.max(0, POKE_GRADIENT), 2);
 
-      // Compute poke force (settings + impulse timer + shape).            // Poke force composition
+      // Compute poke force (settings + impulse timer + shape).
       const POKE_FORCE =
         (0.01 * SETTINGS.pokeStrength) *                                  // Poke strength base
         S.pokeImpulseTimer *                                              // Impulse timer multiplier
         POKE_SHAPE;                                                       // Shape falloff
 
-      /* GROUP: Apply proximity-only forces */                            // Group label
+      /* GROUP: Apply proximity-only forces */
       STAR.momentumX += (ATTRACTION_FORCE * UNIT_TO_POINTER_X) * DT_FRAMES; // Pull toward pointer (x)
       STAR.momentumY += (ATTRACTION_FORCE * UNIT_TO_POINTER_Y) * DT_FRAMES; // Pull toward pointer (y)
 
@@ -288,60 +494,60 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       STAR.momentumY += (POKE_FORCE * -UNIT_TO_POINTER_Y) * DT_FRAMES;      // Poke burst away (y)
     }
 
-    /* GROUP: Global forces */                                            // Group label
+    /* GROUP: Global forces */
     const DRIFT_BOOST = Math.min(7, 0.01 * (S.pointerSpeedUnits + 0.0001)); // Drift boost increases with pointer energy (capped)
 
     STAR.momentumX += (STAR.vx * DRIFT_BOOST) * DT_FRAMES;                // Add baseline drift (x) into momentum
     STAR.momentumY += (STAR.vy * DRIFT_BOOST) * DT_FRAMES;                // Add baseline drift (y) into momentum
 
-    /* GROUP: Keyboard influence */                                       // Group label
-    STAR.momentumX += window.KEYBOARD.addX + (window.KEYBOARD.multX * STAR.vx * 0.05); // Add keyboard impulse + drift assist (x)
-    STAR.momentumY += window.KEYBOARD.addY + (window.KEYBOARD.multY * STAR.vy * 0.05); // Add keyboard impulse + drift assist (y)
+    /* GROUP: Keyboard influence */
+    STAR.momentumX += KEYBOARD.addX + (KEYBOARD.multX * STAR.vx * 0.05); // Add keyboard impulse + drift assist (x)
+    STAR.momentumY += KEYBOARD.addY + (KEYBOARD.multY * STAR.vy * 0.05); // Add keyboard impulse + drift assist (y)
 
-    STAR.momentumX *= window.KEYBOARD.multX;                               // Multiply momentum (x) for speed scaling keys
-    STAR.momentumY *= window.KEYBOARD.multY;                               // Multiply momentum (y) for speed scaling keys
+    STAR.momentumX *= KEYBOARD.multX;                               // Multiply momentum (x) for speed scaling keys
+    STAR.momentumY *= KEYBOARD.multY;                               // Multiply momentum (y) for speed scaling keys
 
-    /* GROUP: Magnet orbit */                                             // Group label
-    if (window.KEYBOARD.magnetY > 0 || window.KEYBOARD.magnetPointer) {    // If magnet mode is active
+    /* GROUP: Magnet orbit */
+    if (KEYBOARD.magnetY > 0 || KEYBOARD.magnetPointer) {    // If magnet mode is active
 
       const CANVAS = S.constellationCanvas;                               // Canvas ref for bounding rect conversions
 
       if (CANVAS) {                                                       // Proceed only if canvas exists
 
-        const RECT = CANVAS.getBoundingClientRect();                      // Canvas position in viewport
+        const RECT = { left: 0, top: 0 };                                 // Canvas is position:fixed + inset:0 (no DOM rect in a worker)
 
-        // Magnet target in CANVAS space.                                  // Target variables
-        let MAGNET_X_CANVAS, MAGNET_Y_CANVAS;                             // Target coordinates
+        // Magnet target in CANVAS space.
+        let MAGNET_X_CANVAS, MAGNET_Y_CANVAS;
 
-        if (window.KEYBOARD.magnetPointer) {                              // Pointer-centered magnet mode
+        if (KEYBOARD.magnetPointer) {                              // Pointer-centered magnet mode
           MAGNET_X_CANVAS = S.pointerClientX - RECT.left;                 // Pointer x relative to canvas
           MAGNET_Y_CANVAS = S.pointerClientY - RECT.top;                  // Pointer y relative to canvas
         } else {                                                          // Grid magnet mode
-          MAGNET_X_CANVAS = (window.KEYBOARD.magnetX / 100) * S.canvasWidth;  // Percent -> canvas x
-          MAGNET_Y_CANVAS = (window.KEYBOARD.magnetY / 100) * S.canvasHeight; // Percent -> canvas y
+          MAGNET_X_CANVAS = (KEYBOARD.magnetX / 100) * S.canvasWidth;  // Percent -> canvas x
+          MAGNET_Y_CANVAS = (KEYBOARD.magnetY / 100) * S.canvasHeight; // Percent -> canvas y
         }
 
-        // Vector from star -> magnet.                                     // Delta vector
-        const DELTA_TO_MAGNET_X = MAGNET_X_CANVAS - STAR.x;               // dx to magnet
+        // Vector from star -> magnet.
+        const DELTA_TO_MAGNET_X = MAGNET_X_CANVAS - STAR.x;
         const DELTA_TO_MAGNET_Y = MAGNET_Y_CANVAS - STAR.y;               // dy to magnet
 
-        // Distance to magnet (epsilon prevents divide-by-zero).           // Distance
-        const DIST_TO_MAGNET = Math.sqrt(                                 // sqrt(dx^2 + dy^2)
+        // Distance to magnet (epsilon prevents divide-by-zero).
+        const DIST_TO_MAGNET = Math.sqrt(
           DELTA_TO_MAGNET_X * DELTA_TO_MAGNET_X + DELTA_TO_MAGNET_Y * DELTA_TO_MAGNET_Y
         ) + 0.0001;                                                       // Add epsilon
 
-        // Unit vector toward magnet (scaled up for “snappy” feel).        // Direction vector
-        const UNIT_TOWARD_MAGNET_X = (DELTA_TO_MAGNET_X / DIST_TO_MAGNET) * 5; // ux * gain
+        // Unit vector toward magnet (scaled up for "snappy" feel).
+        const UNIT_TOWARD_MAGNET_X = (DELTA_TO_MAGNET_X / DIST_TO_MAGNET) * 5;
         const UNIT_TOWARD_MAGNET_Y = (DELTA_TO_MAGNET_Y / DIST_TO_MAGNET) * 5; // uy * gain
 
-        // Orbit direction (default clockwise).                            // Orbit direction choice
-        const ORBIT_DIR = (window.KEYBOARD.magnetDir === -1) ? -1 : 1;    // -1 for CCW if requested, else +1
+        // Orbit direction (default clockwise).
+        const ORBIT_DIR = (KEYBOARD.magnetDir === -1) ? -1 : 1;
 
-        // Perpendicular orbit vector (rotate 90 degrees).                 // Perpendicular vector
-        const UNIT_ORBIT_X = (-UNIT_TOWARD_MAGNET_Y) * ORBIT_DIR;         // Rotate (ux,uy) -> (-uy,ux)
+        // Perpendicular orbit vector (rotate 90 degrees).
+        const UNIT_ORBIT_X = (-UNIT_TOWARD_MAGNET_Y) * ORBIT_DIR;
         const UNIT_ORBIT_Y = ( UNIT_TOWARD_MAGNET_X) * ORBIT_DIR;         // Rotate (ux,uy) -> (-uy,ux)
 
-        const MAGNET_STRENGTH = window.KEYBOARD.magnetStrength || 1;      // Optional external strength knob (default 1)
+        const MAGNET_STRENGTH = KEYBOARD.magnetStrength || 1;      // Optional external strength knob (default 1)
 
         const FALLOFF = 0.35;                                             // Distance falloff constant
 
@@ -361,7 +567,7 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       }
     }
 
-    /* GROUP: Momentum clamp */                                           // Group label
+    /* GROUP: Momentum clamp */
     const MOMENTUM_LIMIT = 2 * SETTINGS.clamp * SCALE.forceClamp;         // Max allowed momentum magnitude
 
     const MOMENTUM_MAG = Math.sqrt(                                       // Compute |momentum|
@@ -374,11 +580,11 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       STAR.momentumY *= MOMENTUM_SCALE;                                   // Clamp momentum (y)
     }
 
-    /* GROUP: Integration */                                              // Group label
+    /* GROUP: Integration */
     STAR.x += (STAR.vx + STAR.momentumX) * DT_FRAMES;                     // Integrate x position
     STAR.y += (STAR.vy + STAR.momentumY) * DT_FRAMES;                     // Integrate y position
 
-    /* GROUP: Momentum friction with floor */                             // Group label
+    /* GROUP: Momentum friction with floor */
     const MIN_MOM = 0.01;                                                 // Minimum momentum floor to avoid "stuck" micro jitter
 
     STAR.momentumX *= MOMENTUM_DECAY;                                     // Apply momentum decay (x)
@@ -392,8 +598,8 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       STAR.momentumY = Math.sign(STAR.momentumY) * Math.max(MIN_MOM, Math.abs(STAR.momentumY)); // Keep at least MIN_MOM
     }
 
-    /* GROUP: Paddle star physics */                                      // Group label
-    if (window.KEYBOARD.paddlesTimer > 0 && STAR === S.starList[0]) {      // If paddles active and this is the special "ball" star
+    /* GROUP: Paddle star physics */
+    if (KEYBOARD.paddlesTimer > 0 && STAR === S.starList[0]) {      // If paddles active and this is the special "ball" star
 
       STAR.whiteValue = 1;                                                // Force the ball star to appear bright
       STAR.opacity = 1;                                                   // Force full opacity for ball visibility
@@ -402,27 +608,27 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
 
       if (CANVAS) {                                                       // Proceed only if canvas exists
 
-        const RECT = CANVAS.getBoundingClientRect();                      // Canvas rect for viewport alignment
+        const RECT = { left: 0, top: 0 };                                 // Canvas is position:fixed + inset:0 (no DOM rect in a worker)
 
         const VIEW_LEFT = -RECT.left;                                     // Visible left bound in canvas space
         const VIEW_TOP = -RECT.top;                                       // Visible top bound in canvas space
-        const VIEW_RIGHT = VIEW_LEFT + window.innerWidth;                 // Visible right bound in canvas space
-        const VIEW_BOTTOM = VIEW_TOP + window.innerHeight;                // Visible bottom bound in canvas space
+        const VIEW_RIGHT = VIEW_LEFT + S.canvasWidth;                     // Visible right bound in canvas space
+        const VIEW_BOTTOM = VIEW_TOP + S.canvasHeight;                    // Visible bottom bound in canvas space
 
         const PADDLE_CENTER_X =
-          VIEW_LEFT + (window.KEYBOARD.paddlesX / 100) * window.innerWidth; // Paddle x (percent -> view/canvas space)
+          VIEW_LEFT + (KEYBOARD.paddlesX / 100) * S.canvasWidth;          // Paddle x (percent -> view/canvas space)
         const PADDLE_CENTER_Y =
-          VIEW_TOP + (window.KEYBOARD.paddlesY / 100) * window.innerHeight; // Paddle y (percent -> view/canvas space)
+          VIEW_TOP + (KEYBOARD.paddlesY / 100) * S.canvasHeight;          // Paddle y (percent -> view/canvas space)
 
-        const PADDLE_W = window.innerWidth * 0.10;                        // Paddle width as % of viewport
-        const PADDLE_H = window.innerHeight * 0.10;                       // Paddle height as % of viewport
+        const PADDLE_W = S.canvasWidth * 0.10;                            // Paddle width as % of viewport
+        const PADDLE_H = S.canvasHeight * 0.10;                           // Paddle height as % of viewport
 
         const HALF_PW = PADDLE_W * 0.5;                                   // Half paddle width
         const HALF_PH = PADDLE_H * 0.5;                                   // Half paddle height
 
         const PADDLE_THICKNESS = Math.max(                                // Paddle stroke thickness
           2,                                                              // Minimum thickness
-          Math.min(window.innerWidth, window.innerHeight) * 0.03          // Thickness scaled to viewport
+          Math.min(S.canvasWidth, S.canvasHeight) * 0.03                  // Thickness scaled to viewport
         );
 
         const HALF_T = PADDLE_THICKNESS * 0.5;                            // Half thickness for collision padding
@@ -505,7 +711,7 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       }
     }
 
-    /* GROUP: Edge behavior (wrap vs bounce) */                            // Group label
+    /* GROUP: Edge behavior (wrap vs bounce) */
     if (S.pointerRingTimer === 0 || DISTANCE_TO_POINTER_SQ > WRAP_DISTANCE_SQ || S.pokeImpulseTimer > 10) { // Decide wrap mode
 
       const STAR_RADIUS = (STAR.whiteValue * 2 + STAR.size) || 0;          // Radius padding for wrap
@@ -550,13 +756,13 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
       }
     }
 
-    /* GROUP: White flash decay */                                          // Group label
+    /* GROUP: White flash decay */
     if (STAR.whiteValue > 0) {                                             // If star is in white-flash state
       STAR.whiteValue *= WHITE_DECAY;                                      // Decay the white value over time
       if (STAR.whiteValue < 0.001) STAR.whiteValue = 0;                    // Snap to 0 when tiny
     }
 
-    /* GROUP: Opacity / twinkle cycle */                                   // Group label
+    /* GROUP: Opacity / twinkle cycle */
     if (STAR.opacity <= 0.005) {                                           // If twinkle faded out
       STAR.opacity = 1;                                                    // Reset opacity to full
       if (Math.random() < 0.07) STAR.whiteValue = 1;                       // Occasional white "spark" on reset
@@ -567,36 +773,39 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
     }
   }
 
-  /* GROUP: Reset keyboard impulses */                                     // Group label
-  window.KEYBOARD.multX = 1;                                               // Reset speed multiplier x
-  window.KEYBOARD.multY = 1;                                               // Reset speed multiplier y
-  window.KEYBOARD.addX = 0;                                                // Reset impulse add x
-  window.KEYBOARD.addY = 0;                                                // Reset impulse add y
-  window.KEYBOARD.magnetX = 0;                                             // Clear magnet target x
-  window.KEYBOARD.magnetY = 0;                                             // Clear magnet target y
-  window.KEYBOARD.magnetPointer = false;                                   // Clear pointer magnet flag
+  /* GROUP: Reset keyboard impulses */
+  KEYBOARD.multX = 1;                                               // Reset speed multiplier x
+  KEYBOARD.multY = 1;                                               // Reset speed multiplier y
+  KEYBOARD.addX = 0;                                                // Reset impulse add x
+  KEYBOARD.addY = 0;                                                // Reset impulse add y
+  KEYBOARD.magnetX = 0;                                             // Clear magnet target x
+  KEYBOARD.magnetY = 0;                                             // Clear magnet target y
+  KEYBOARD.magnetPointer = false;                                   // Clear pointer magnet flag
 
-  /* GROUP: Pointer energy decay */                                        // Group label
+  /* GROUP: Pointer energy decay */
   S.pointerSpeedUnits *= POINTER_SPEED_DECAY;                              // Decay pointer energy
   if (S.pointerSpeedUnits < 0.001) S.pointerSpeedUnits = 0;                // Snap to 0 when tiny
 
-  /* GROUP: Ring timer decay */                                            // Group label
+  /* GROUP: Ring timer decay */
   S.pointerRingTimer *= RING_DECAY;                                        // Decay ring timer
   if (S.pointerRingTimer < 1) S.pointerRingTimer = 0;                      // Snap to 0 when small
 
-  /* GROUP: Poke timer decay */                                            // Group label
+  /* GROUP: Poke timer decay */
   S.pokeImpulseTimer *= POKE_DECAY;                                        // Decay poke timer
   if (S.pokeImpulseTimer < 1) S.pokeImpulseTimer = 0;                      // Snap to 0 when small
 
-  /* GROUP: Debug readouts (only when present) */                          // Group label
-  if (DBG.misc || DBG.circle || DBG.speed || DBG.poke) {                   // Only touch DOM if any debug elements exist
-    if (DBG.misc) DBG.misc.textContent = (S.getNowMs() - FRAME_START_MS).toFixed(3); // Show frame time (ms)
-    if (DBG.circle) DBG.circle.textContent = S.pointerRingTimer.toFixed(3); // Show ring timer
-    if (DBG.speed) DBG.speed.textContent = S.pointerSpeedUnits.toFixed(3);  // Show pointer energy
-    if (DBG.poke) DBG.poke.textContent = S.pokeImpulseTimer.toFixed(1);     // Show poke timer
+  /* GROUP: Debug readouts (only when present) */
+  if (S.wantsDebug) {                                                      // Only when the page has debug readouts
+    postToMain({                                                           // Setup writes these into the DOM
+      type: "DEBUG",                                                       // Message type
+      misc: (S.getNowMs() - FRAME_START_MS).toFixed(3),                    // Frame time (ms)
+      circle: S.pointerRingTimer.toFixed(3),                               // Ring timer
+      speed: S.pointerSpeedUnits.toFixed(3),                               // Pointer energy
+      poke: S.pokeImpulseTimer.toFixed(1)                                  // Poke timer
+    });
   }
 
-  /* GROUP: Adaptive link-distance “lag buster” */                         // Group label
+  /* GROUP: Adaptive link-distance "lag buster" */
   const FRAME_TIME_MS = S.getNowMs() - FRAME_START_MS;                     // Measure how long this physics frame took
 
   const TARGET_MS = 3;                                                     // Desired max budget for physics (ms)
@@ -626,9 +835,9 @@ S.updateStarPhysics = function updateStarPhysics() {                      // Ins
   } else if (S.maxLinkDistance > MAX_LINK_DISTANCE) {                      // If link distance overshot
     S.maxLinkDistance = MAX_LINK_DISTANCE;                                 // Clamp to maximum
   }
-};                                                                         // End updateStarPhysics
+};
 
-/* GROUP: Bounce helpers (momentum-only, no hard stop) */                  // Group label
+/* GROUP: Bounce helpers (momentum-only, no hard stop) */
 function bounceVertical(
   STAR,
   WALL_X,
@@ -669,6 +878,7 @@ function bounceVertical(
   return true;
 }
 
+// The same bounce for a horizontal wall (the top or bottom edge)
 function bounceHorizontal(
   STAR,
   WALL_Y,
@@ -709,15 +919,15 @@ function bounceHorizontal(
   return true;
 }
 
-/* #endregion 1) PHYSICS */                                                // End region 1
+/* #endregion 1) PHYSICS */
 
 
 
-/*======================================================================  // Region divider
- * #region 2) RENDERING                                                   // Start region 2
- *====================================================================*/   // Divider
+/*======================================================================
+ * #region 2) RENDERING
+ *====================================================================*/
 
-/* GROUP: Link bucket constants */                                        // Group label
+/* GROUP: Link bucket constants */
 const LINK_BUCKET_COUNT = 18;                                             // Number of alpha buckets for batching strokes
 
 let LINK_PATHS_BY_BUCKET = Array.from({ length: LINK_BUCKET_COUNT }, () => new Path2D()); // One Path2D per alpha bucket
@@ -728,44 +938,44 @@ function resetLinkPaths() {                                               // Cle
   }
 }
 
-/* GROUP: Render entry point */                                           // Group label
+/* GROUP: Render entry point */
 S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Install render function onto STARFIELD
 
   const CONTEXT = S.drawingContext;                                       // Canvas 2D context alias
 
   CONTEXT.clearRect(0, 0, S.canvasWidth, S.canvasHeight);                 // Clear full canvas each frame
 
-  /* GROUP: Paddles overlay */                                            // Group label
-  if (window.KEYBOARD.paddlesTimer > 0) {                                 // Draw paddles only when active
+  /* GROUP: Paddles overlay */
+  if (KEYBOARD.paddlesTimer > 0) {                                 // Draw paddles only when active
 
-    window.KEYBOARD.paddlesX = Math.max(0, Math.min(100, window.KEYBOARD.paddlesX)); // Clamp paddlesX to 0..100
-    window.KEYBOARD.paddlesY = Math.max(0, Math.min(100, window.KEYBOARD.paddlesY)); // Clamp paddlesY to 0..100
+    KEYBOARD.paddlesX = Math.max(0, Math.min(100, KEYBOARD.paddlesX)); // Clamp paddlesX to 0..100
+    KEYBOARD.paddlesY = Math.max(0, Math.min(100, KEYBOARD.paddlesY)); // Clamp paddlesY to 0..100
 
     const CANVAS = S.constellationCanvas;                                 // Canvas ref
     if (!CANVAS) return;                                                  // Bail if missing (safety)
 
-    const RECT = CANVAS.getBoundingClientRect();                          // Canvas position in viewport
+    const RECT = { left: 0, top: 0 };                                     // Canvas is position:fixed + inset:0 (no DOM rect in a worker)
 
     const VIEW_LEFT = -RECT.left;                                         // View left in canvas space
     const VIEW_TOP = -RECT.top;                                           // View top in canvas space
-    const VIEW_RIGHT = VIEW_LEFT + window.innerWidth;                     // View right in canvas space
-    const VIEW_BOTTOM = VIEW_TOP + window.innerHeight;                    // View bottom in canvas space
+    const VIEW_RIGHT = VIEW_LEFT + S.canvasWidth;                         // View right in canvas space
+    const VIEW_BOTTOM = VIEW_TOP + S.canvasHeight;                        // View bottom in canvas space
 
-    const ALPHA = Math.min(1, Math.max(0, window.KEYBOARD.paddlesTimer)); // Map timer into alpha 0..1
+    const ALPHA = Math.min(1, Math.max(0, KEYBOARD.paddlesTimer)); // Map timer into alpha 0..1
 
     const PADDLE_CENTER_X =
-      VIEW_LEFT + (window.KEYBOARD.paddlesX / 100) * window.innerWidth;   // Paddle center x
+      VIEW_LEFT + (KEYBOARD.paddlesX / 100) * S.canvasWidth;              // Paddle center x
     const PADDLE_CENTER_Y =
-      VIEW_TOP + (window.KEYBOARD.paddlesY / 100) * window.innerHeight;   // Paddle center y
+      VIEW_TOP + (KEYBOARD.paddlesY / 100) * S.canvasHeight;              // Paddle center y
 
-    const PADDLE_W = window.innerWidth * 0.10;                            // Paddle width
-    const PADDLE_H = window.innerHeight * 0.10;                           // Paddle height
+    const PADDLE_W = S.canvasWidth * 0.10;                                // Paddle width
+    const PADDLE_H = S.canvasHeight * 0.10;                               // Paddle height
 
     CONTEXT.save();                                                       // Save canvas state
     CONTEXT.globalAlpha = ALPHA;                                          // Apply fade
-    CONTEXT.lineWidth = Math.max(2, Math.min(window.innerWidth, window.innerHeight) * 0.03); // Paddle thickness
+    CONTEXT.lineWidth = Math.max(2, Math.min(S.canvasWidth, S.canvasHeight) * 0.03); // Paddle thickness
     CONTEXT.lineCap = "round";                                            // Rounded ends
-    CONTEXT.strokeStyle = "rgba(255,255,255,1)";                          // Paddle color
+    CONTEXT.strokeStyle = "rgba(255, 255, 255, 1)";                    // Paddle color
 
     CONTEXT.beginPath();                                                  // Begin paddle path
 
@@ -782,10 +992,10 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
     CONTEXT.stroke();                                                     // Draw paddles
     CONTEXT.restore();                                                    // Restore canvas state
 
-    window.KEYBOARD.paddlesTimer -= 0.1;                                  // Decrease paddles visibility timer
+    KEYBOARD.paddlesTimer -= 0.1;                                  // Decrease paddles visibility timer
   }
 
-  /* GROUP: Links */                                                      // Group label
+  /* GROUP: Links */
   CONTEXT.lineWidth = 1;                                                  // Link stroke width
 
   const STAR_COUNT = S.starList.length;                                   // Cache star count
@@ -861,17 +1071,15 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
       const BUCKET_ALPHA = I / (LINK_BUCKET_COUNT - 1);                   // Map bucket index to alpha 0..1
       if (BUCKET_ALPHA <= 0) continue;                                    // Skip fully transparent bucket
 
-      CONTEXT.strokeStyle = `rgba(100, 100, 100, ${BUCKET_ALPHA})`;       // Set stroke alpha for this bucket
+      CONTEXT.strokeStyle = `rgba(100, 100, 100, ${BUCKET_ALPHA})`;       // Grey, at this bucket's alpha
       CONTEXT.stroke(LINK_PATHS_BY_BUCKET[I]);                            // Stroke the bucket path
     }
   }
 
-  /* GROUP: Stars */                                                      // Group label
-  if (!STAR_SPRITES.ready) return;                                        // Bail until sprite image is loaded
-
-  const IMG = STAR_SPRITES.img;                                           // Sprite image alias
-
+  /* GROUP: Stars */
   for (const STAR of S.starList) {                                        // Draw each star
+
+    if (!STAR_SPRITES.ready) break;                                       // The star image is still loading
 
     const BASE_RADIUS = (STAR.whiteValue * 2 + STAR.size) || 1;           // Base radius influenced by whiteValue
     const SPRITE_SIZE = Math.max(2, BASE_RADIUS * 2.4);                   // Sprite size in pixels
@@ -893,11 +1101,11 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
 
     CONTEXT.translate(STAR_CENTER_X, STAR_CENTER_Y);                      // Move origin to star center
     CONTEXT.rotate(STAR.rotation || 0);                                   // Rotate sprite for variation
-    CONTEXT.drawImage(IMG, -SPRITE_SIZE / 2, -SPRITE_SIZE / 2, SPRITE_SIZE, SPRITE_SIZE); // Draw sprite centered
+    CONTEXT.drawImage(STAR_SPRITES.img, -SPRITE_SIZE / 2, -SPRITE_SIZE / 2, SPRITE_SIZE, SPRITE_SIZE); // Draw sprite centered
 
     CONTEXT.globalCompositeOperation = "source-atop";                     // Restrict overlay to sprite pixels
     CONTEXT.globalAlpha = STAR.opacity * DARKNESS;                        // Alpha for darkness overlay
-    CONTEXT.fillStyle = "rgba(0, 0, 0, 1)";                               // Black overlay
+    CONTEXT.fillStyle = "rgba(0, 0, 0, 1)";                                // Black overlay
     CONTEXT.beginPath();                                                  // Begin overlay circle
     CONTEXT.arc(0, 0, OVERLAY_RADIUS, 0, Math.PI * 2);                    // Circle at center
     CONTEXT.fill();                                                       // Fill overlay
@@ -914,7 +1122,7 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
     CONTEXT.restore();                                                    // Restore state so transforms don't stack
   }
 
-  /* GROUP: User pointer ring */                                          // Group label
+  /* GROUP: User pointer ring */
   const TARGET_RING_RADIUS = Math.max(0, S.screenScaleUp * 100 - 40);      // Base ring radius based on screen size
 
   let RING_RADIUS = TARGET_RING_RADIUS * (S.pointerRingTimer / 50);       // Ring radius based on timer
@@ -934,27 +1142,29 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
   if (RING_ALPHA > 0.001) {                                               // Only draw if visible
     CONTEXT.save();                                                       // Save state
     CONTEXT.lineWidth = RING_WIDTH;                                       // Set ring stroke width
-    CONTEXT.strokeStyle = "rgba(189, 189, 189, 1)";                       // Ring color
+    CONTEXT.strokeStyle = "rgba(189, 189, 189, 1)";                      // Ring color
     CONTEXT.globalAlpha = RING_ALPHA;                                     // Ring alpha
     CONTEXT.beginPath();                                                  // Begin ring path
     CONTEXT.arc(S.pointerClientX, S.pointerClientY, RING_RADIUS, 0, Math.PI * 2); // Ring centered on pointer
     CONTEXT.stroke();                                                     // Stroke ring
     CONTEXT.restore();                                                    // Restore state
   }
-};                                                                         // End renderStarsAndLinks
+};
 
-/* #endregion 2) RENDERING */                                              // End region 2
+/* #endregion 2) RENDERING */
 
 
 
-/*======================================================================  // Region divider
- * #region 3) USER INPUT                                                  // Start region 3
- *====================================================================*/   // Divider
+/*======================================================================
+ * #region 3) USER INPUT
+ *====================================================================*/
 
-/* GROUP: Pointer speed energy */                                          // Group label
-S.updatePointerSpeed = function updatePointerSpeed(CURRENT_X, CURRENT_Y) { // Update pointer position + compute energy
+/* GROUP: Pointer speed energy */
+S.updatePointerSpeed = function updatePointerSpeed(CURRENT_X, CURRENT_Y, EVENT_TIME_MS) { // Update pointer position + compute energy
 
-  const NOW_MS = S.getNowMs();                                            // Current time for dt
+  // Use the event's own timestamp, not arrival time: messages can reach the worker bunched up,
+  // and two moves "1ms apart" would read as a huge speed spike.
+  const NOW_MS = S.normalizePointerTimestampMs(EVENT_TIME_MS);            // Event time in this thread's perf space
 
   if (!S.lastPointerTimeMs) {                                             // If this is the first pointer sample
 
@@ -986,41 +1196,494 @@ S.updatePointerSpeed = function updatePointerSpeed(CURRENT_X, CURRENT_Y) { // Up
   S.lastPointerTimeMs = NOW_MS;                                           // Store pointer time
 };
 
-/* GROUP: Begin interaction */                                             // Group label
-S.beginPointerInteraction = function beginPointerInteraction(START_X, START_Y) { // Called on click/tap start
+/* GROUP: Begin interaction */
+S.beginPointerInteraction = function beginPointerInteraction(START_X, START_Y, EVENT_TIME_MS) { // Called on click/tap start
   S.pokeImpulseTimer = 200;                                               // Kick poke timer to full impulse
   S.lastPointerTimeMs = 0;                                                // Force pointer speed to re-init cleanly
-  S.updatePointerSpeed(START_X, START_Y);                                 // Seed pointer position and energy
+  S.updatePointerSpeed(START_X, START_Y, EVENT_TIME_MS);                  // Seed pointer position and energy
 };
 
-/* GROUP: Event listeners */                                               // Group label
-window.addEventListener("mousedown", (EVENT) =>                           // Mouse click starts interaction
-  S.beginPointerInteraction(EVENT.clientX, EVENT.clientY)                 // Start poke/ring at mouse position
-);
 
-window.addEventListener("pointermove", (EVENT) => {                       // Pointer move for mouse/pen
-  if (EVENT.pointerType === "touch") return;                              // Ignore touch here (handled by touchmove)
-  S.updatePointerSpeed(EVENT.clientX, EVENT.clientY);                     // Update pointer energy/position
-});
+/* #endregion 3) USER INPUT */
 
-window.addEventListener(                                                  // Touch start listener
-  "touchstart",                                                           // Touch begins
-  (EVENT) => {                                                            // Handler
-    const TOUCH = EVENT.touches[0];                                       // First touch point
-    if (!TOUCH) return;                                                   // Guard
-    S.beginPointerInteraction(TOUCH.clientX, TOUCH.clientY);              // Start poke/ring at touch position
-  },
-  { passive: true }                                                       // Passive: allow native scrolling
-);
 
-window.addEventListener(                                                  // Touch move listener
-  "touchmove",                                                            // Touch moves
-  (EVENT) => {                                                            // Handler
-    const TOUCH = EVENT.touches[0];                                       // First touch point
-    if (!TOUCH) return;                                                   // Guard
-    S.updatePointerSpeed(TOUCH.clientX, TOUCH.clientY);                   // Update pointer energy/position
-  },
-  { passive: true }                                                       // Passive: allow native scrolling
-);
 
-/* #endregion 3) USER INPUT */                                             // End region 3
+/*======================================================================
+ * #region 4) INIT: RESTORE OR CREATE STARS
+ *====================================================================*/
+
+/* GROUP: Restore or create */
+// Adopt saved stars if possible, otherwise create a fresh random field.
+// Setup reads + parses localStorage (workers can't) and sends the result in INIT.
+S.restoreOrCreateStars = function restoreOrCreateStars(SAVED) {
+
+  // Bail if canvas isn't active so we don't create unusable state.
+  if (!S.isCanvasReady) return;
+
+  // If there is no usable saved data, generate a new starfield.
+  if (!SAVED || !Array.isArray(SAVED.stars) || !SAVED.stars.length) {
+    S.createNewStars();
+    return;
+  }
+
+  // Adopt saved stars (keep object shape stable for compatibility).
+  S.starList = SAVED.stars;
+
+  // If meta is missing, keep stars and exit.
+  const SAVED_META = SAVED.meta;
+  if (!SAVED_META) return;
+
+  /* GROUP: Rescale stars */
+  // Rescale stars to current canvas so they don't "corner spawn" after resize.
+  if (SAVED_META.width > 0 && SAVED_META.height > 0) {
+
+    // Compute X scale ratio from old canvas to new canvas.
+    const SCALE_X = S.canvasWidth / SAVED_META.width;
+
+    // Compute Y scale ratio from old canvas to new canvas.
+    const SCALE_Y = S.canvasHeight / SAVED_META.height;
+
+    // Compute a size scale ratio from old perimeter to new perimeter.
+    const SIZE_SCALE =
+      (S.canvasWidth + S.canvasHeight) / (SAVED_META.width + SAVED_META.height);
+
+    // Apply rescale to each star position and size.
+    for (const STAR of S.starList) {
+      STAR.x *= SCALE_X;        // Scale X into new canvas space.
+      STAR.y *= SCALE_Y;        // Scale Y into new canvas space.
+      STAR.size *= SIZE_SCALE;  // Scale size for consistent feel.
+    }
+  }
+
+  /* GROUP: Restore interaction state */
+  // (Slider settings are restored by Setup, which owns the sliders.)
+  // Restore poke timer (fallback to 0).
+  S.pokeImpulseTimer = SAVED_META.pokeTimer ?? 0;
+
+  // Restore pointer speed "energy" (fallback to 0).
+  S.pointerSpeedUnits = SAVED_META.userSpeed ?? 0;
+
+  // Restore ring timer (fallback to 0).
+  S.pointerRingTimer = SAVED_META.ringTimer ?? 0;
+
+  /* GROUP: Restore pointer position */
+  // Restore pointer X when saved as a number.
+  if (typeof SAVED_META.userX === "number") S.pointerClientX = SAVED_META.userX;
+
+  // Restore pointer Y when saved as a number.
+  if (typeof SAVED_META.userY === "number") S.pointerClientY = SAVED_META.userY;
+
+  /* GROUP: Reset pointer time baseline */
+  // Reset timing baseline to "now" so next delta is sane.
+  S.lastPointerTimeMs = S.getNowMs();
+};
+
+/* GROUP: Create new stars */
+// Create a fresh randomized set of stars sized for the current screen.
+S.createNewStars = function createNewStars() {
+
+  // Bail if canvas isn't active so we don't create unusable state.
+  if (!S.isCanvasReady) return;
+
+  // Clear any existing stars before rebuilding.
+  S.starList = [];
+
+  /* GROUP: Star size limits */
+  // Define minimum allowed star size.
+  const MIN_SIZE = 3;
+
+  // Define maximum allowed star size (scaled by screen).
+  const MAX_SIZE = Math.min(10, S.screenPerimeter / 400 || 3);
+
+  /* GROUP: Build stars */
+  // Create each star object (keep fields stable for storage compatibility).
+  for (let STAR_INDEX = 0; STAR_INDEX < S.starCountLimit; STAR_INDEX++) {
+    S.starList.push({
+
+      // Spawn X uniformly across the canvas.
+      x: Math.random() * S.canvasWidth,
+
+      // Spawn Y uniformly across the canvas.
+      y: Math.random() * S.canvasHeight,
+
+      // Passive drift velocity X.
+      vx: S.randomBetween(-0.15, 0.15),
+
+      // Passive drift velocity Y.
+      vy: S.randomBetween(-0.15, 0.15),
+
+      // Base size used by rendering.
+      size: S.randomBetween(
+        Math.min(MIN_SIZE, MAX_SIZE),
+        Math.max(MIN_SIZE, MAX_SIZE)
+      ),
+
+      // Rotation (used by line-y sprite / starburst style).
+      rotation: Math.random() * Math.PI * 2,
+
+      // Twinkle opacity baseline.
+      opacity: S.randomBetween(0.005, 1.8),
+
+      // Twinkle fade speed multiplier.
+      fadeSpeed: S.randomBetween(1, 2.1),
+
+      // Redness used by darkness overlay.
+      redValue: S.randomBetween(50, 200),
+
+      // White flash intensity (physics updates this).
+      whiteValue: 0,
+
+      // Accumulated momentum X (forces add here).
+      momentumX: 0,
+
+      // Accumulated momentum Y (forces add here).
+      momentumY: 0,
+
+      // Cached edge fade factor used by link brightness.
+      edge: 1
+    });
+  }
+
+  /* GROUP: Pong ball consistency */
+  // Force star[0] to have a consistent velocity for the paddles ball.
+  if (S.starList.length) {
+    S.starList[0].vx = 0.25;
+    S.starList[0].vy = 0.25;
+  }
+};
+
+/* #endregion 4) INIT */
+
+
+
+/*======================================================================
+ * #region 5) RESIZE + ANIMATION LOOP
+ *====================================================================*/
+
+/* GROUP: Resize canvas + recompute scaling */
+// Resize canvas, recompute scaling, and rescale stars to match new viewport.
+// Width/height come from Setup (the worker has no window.innerWidth).
+S.resizeStarfieldCanvas = function resizeStarfieldCanvas(WIDTH, HEIGHT) {
+
+  // Bail if canvas isn't active so we don't work with null refs.
+  if (!S.isCanvasReady) return;
+
+  /* GROUP: Capture old state for rescale */
+  const OLD_WIDTH = S.canvasWidth;
+  const OLD_HEIGHT = S.canvasHeight;
+  const OLD_SCREEN_PERIMETER = S.screenPerimeter || 1;
+
+  /* GROUP: Read new viewport size */
+  S.canvasWidth = WIDTH || 0;
+  S.canvasHeight = HEIGHT || 0;
+
+  /* GROUP: Resize canvas backing store */
+  // On an OffscreenCanvas this also resizes the on-page <canvas> it came from.
+  S.constellationCanvas.width = S.canvasWidth;
+  S.constellationCanvas.height = S.canvasHeight;
+
+  /* GROUP: Recompute scaling helpers */
+  S.screenPerimeter = S.canvasWidth + S.canvasHeight;
+  S.screenScaleUp = Math.pow(S.screenPerimeter / 1200, 0.35);
+  S.screenScaleDown = Math.pow(1200 / S.screenPerimeter, 0.35);
+
+  /* GROUP: Recompute caps */
+  S.starCountLimit = Math.min(400, S.screenScaleUp * 80);
+  S.maxLinkDistance = S.screenScaleUp ** 6.5 * 275;
+  S.goalLinkDistance = S.maxLinkDistance;
+
+  /* GROUP: Recompute physics scaling powers */
+  S.screenScalePowers.attractionGradient = 5.51 * S.screenScaleUp ** 0.5;
+  S.screenScalePowers.repulsionGradient = 2.8 * S.screenScaleUp ** 0.66;
+  S.screenScalePowers.attractionShape = 0.48 * S.screenScaleDown ** 8.89;
+  S.screenScalePowers.repulsionShape = 0.64;
+  S.screenScalePowers.attractionForce = 0.0053 * S.screenScaleDown ** 6.46;
+  S.screenScalePowers.repulsionForce = 0.0171 * S.screenScaleDown ** 0.89;
+  S.screenScalePowers.forceClamp = S.screenScaleUp ** 1.8;
+
+  /* GROUP: Rescale existing stars */
+  if (OLD_WIDTH !== 0 && OLD_HEIGHT !== 0 && S.starList.length) {
+
+    const SCALE_X = S.canvasWidth / OLD_WIDTH;
+    const SCALE_Y = S.canvasHeight / OLD_HEIGHT;
+    const SIZE_SCALE = S.screenPerimeter / OLD_SCREEN_PERIMETER;
+
+    for (const STAR of S.starList) {
+      STAR.x *= SCALE_X;
+      STAR.y *= SCALE_Y;
+      STAR.size *= SIZE_SCALE;
+    }
+  }
+};
+
+/* GROUP: Frame scheduling */
+// requestAnimationFrame exists in modern workers; fall back to a ~60fps timer if not.
+function requestFrame(CALLBACK) {
+  if (typeof requestAnimationFrame === "function") return requestAnimationFrame(CALLBACK);
+  return setTimeout(() => CALLBACK(S.getNowMs()), SIXTY_FPS_FRAME_MS);
+}
+
+/* GROUP: Snapshots for saving */
+// How often to send Setup a fresh copy of the stars. Setup keeps the latest one so it can
+// save synchronously on pagehide (it can't wait for a worker reply while the page unloads).
+const SNAPSHOT_INTERVAL_MS = 500;
+
+// Send current stars + meta to Setup, which writes them to localStorage.
+function postSnapshot() {
+  if (!S.hasStarsInitialized) return;
+
+  postToMain({
+    type: "SNAPSHOT",
+    stars: S.starList,
+    meta: {
+
+      /* CANVAS SIZE */
+      // Save canvas width so we can rescale X later on restore.
+      width: S.canvasWidth,
+
+      // Save canvas height so we can rescale Y later on restore.
+      height: S.canvasHeight,
+
+      /* POINTER + TIMERS */
+      // Save poke timer so poke resumes smoothly after reload.
+      pokeTimer: S.pokeImpulseTimer,
+
+      // Save pointer speed so interaction "energy" resumes smoothly.
+      userSpeed: S.pointerSpeedUnits,
+
+      // Save pointer X so ring resumes at correct position.
+      userX: S.pointerClientX,
+
+      // Save pointer Y so ring resumes at correct position.
+      userY: S.pointerClientY,
+
+      // Save ring timer so ring resumes smoothly.
+      ringTimer: S.pointerRingTimer,
+
+      // When it was taken (epoch ms, the same clock on every page), so the next page can move the stars on by the
+      // time since (catchUpStars)
+      at: Date.now()
+    }
+  });
+}
+
+/* GROUP: Catching up after a page change */
+// The stars the last page kept are moved on by the time between its snapshot and now (the page change), the way they'd
+// have moved, so they carry on from where they'd be instead of pausing: the physics run in steps of CATCH_UP_STEP_MS
+// without drawing. Only a short gap (CATCH_UP_MOST_MS) is caught up; after longer (a page opened later), they start
+// where they were, as always.
+const CATCH_UP_STEP_MS = 50;
+const CATCH_UP_MOST_MS = 4000;
+
+// The stars just restored from SAVED (the last page's snapshot) moved on by the time since it was taken
+function catchUpStars(SAVED) {
+  const AT = SAVED && SAVED.meta && SAVED.meta.at;
+  if (!Number.isFinite(AT) ) return;
+  const GAP_MS = Date.now() - AT;
+  if (GAP_MS <= 0 || GAP_MS > CATCH_UP_MOST_MS) return;
+  for (let DONE = 0; DONE < GAP_MS; DONE += CATCH_UP_STEP_MS) {
+    S.lastPhysicsMs = S.getNowMs() - Math.min(CATCH_UP_STEP_MS, GAP_MS - DONE);
+    S.updateStarPhysics();
+  }
+  S.lastPhysicsMs = S.getNowMs();
+}
+
+/* GROUP: Rings through the stars */
+// A ring sent by the page goes out from its spot and the stars bob as it passes, or it closes in on that spot (someone
+// goes into the rift). It only moves where they're drawn: a star's own place and drift never change.
+const STAR_RINGS = [];                                                    // Each { x, y, inward, start }
+const RING_LASTS_MS = 1000;
+const RINGS_MOST = 4;
+
+function carryStars(NOW_MS) {
+  while (STAR_RINGS.length && NOW_MS - STAR_RINGS[0].start >= RING_LASTS_MS) STAR_RINGS.shift();
+  if (!STAR_RINGS.length) return null;
+  const MOVED = [];                                                       // Each star moved: { STAR, x, y }, its own place
+  const REACH = Math.min(S.canvasWidth + S.canvasHeight, 2600) * 0.5;     // How far a ring goes
+  const WIDE = REACH * 0.16;                                              // How wide it is
+  const FAR = REACH * 0.028;                                              // How far it moves a star
+  for (const RING of STAR_RINGS) {
+    RING.along = (NOW_MS - RING.start) / RING_LASTS_MS;
+    RING.radius = REACH * (RING.inward ? 1 - RING.along : 1 - Math.pow(1 - RING.along, 1.6));
+    RING.fade = RING.inward ? Math.sin(Math.PI * RING.along) : 1 - RING.along;
+  }
+  for (const STAR of S.starList) {
+    let ACROSS = 0;
+    let DOWN = 0;
+    for (const RING of STAR_RINGS) {
+      const DX = STAR.x - RING.x;
+      const DY = STAR.y - RING.y;
+      const AWAY = Math.sqrt(DX * DX + DY * DY) + 0.001;
+      const OFF = (AWAY - RING.radius) / WIDE;
+      if (OFF < -2 || OFF > 2) continue;
+      const PUSH = FAR * RING.fade * Math.exp(-OFF * OFF * 1.5) * Math.cos(OFF * 1.6);
+      ACROSS += DX / AWAY * PUSH;
+      DOWN += DY / AWAY * PUSH;
+    }
+    if (!ACROSS && !DOWN) continue;
+    MOVED.push({ STAR, x: STAR.x, y: STAR.y });
+    STAR.x += ACROSS;
+    STAR.y += DOWN;
+  }
+  LINKS_DIRTY = true;                                                     // Their lines go with them
+  return MOVED;
+}
+
+/* GROUP: Animation loop */
+// Main animation loop that runs physics + render each frame.
+function runAnimationLoop() {
+
+  if (!S.isCanvasReady) return;
+
+  if (S.isFrozen) {
+    requestFrame(runAnimationLoop);
+    return;
+  }
+
+  S.updateStarPhysics();
+  const CARRIED = carryStars(S.getNowMs());
+  S.renderStarsAndLinks();
+  if (CARRIED) CARRIED.forEach(ONE => { ONE.STAR.x = ONE.x; ONE.STAR.y = ONE.y; });
+
+  // Periodically hand Setup a copy of the stars for saving.
+  const NOW_MS = S.getNowMs();
+  if (NOW_MS - S.lastSnapshotMs > SNAPSHOT_INTERVAL_MS) {
+    S.lastSnapshotMs = NOW_MS;
+    postSnapshot();
+  }
+
+  requestFrame(runAnimationLoop);
+}
+
+/* GROUP: Canvas usability check */
+// Return true when canvas size is stable enough to run starfield.
+function isCanvasSizeUsable() {
+  return (
+    Number.isFinite(S.canvasWidth) &&
+    Number.isFinite(S.canvasHeight) &&
+    S.canvasWidth > 50 &&
+    S.canvasHeight > 50
+  );
+}
+
+/* GROUP: Start once the canvas is usable */
+// Called after INIT and after every RESIZE; does nothing until the size is usable.
+function startEngineIfReady() {
+
+  if (!S.isCanvasReady || !isCanvasSizeUsable()) return;
+
+  /* GROUP: Stars init */
+  if (!S.hasStarsInitialized) {
+    S.hasStarsInitialized = true;
+    S.restoreOrCreateStars(S.pendingSave);
+    if (S.starList.length) catchUpStars(S.pendingSave);
+    S.pendingSave = null;
+  }
+
+  /* GROUP: Start loop */
+  // The first frame is drawn right away (not on the next frame), so the stars show as soon as they can
+  if (!S.hasAnimationLoopStarted) {
+    S.hasAnimationLoopStarted = true;
+    runAnimationLoop();
+  }
+}
+
+/* #endregion 5) RESIZE + ANIMATION LOOP */
+
+
+
+/*======================================================================
+ * #region 6) MESSAGES
+ *====================================================================*/
+
+/* =========================================================
+ * Engine message handler
+ * Everything from the page arrives here: Setup forwards pointer, resize,
+ * slider and freeze events; Keyboard Starfield forwards key impulses.
+ * ========================================================= */
+function handleMainMessage(MESSAGE) {
+  const { type, x, y, time, width, height, canvas } = MESSAGE;
+
+  switch (type) {
+    case "INIT":
+      // Take ownership of the canvas and the saved state, then start once sized.
+      S.constellationCanvas = canvas;
+      S.drawingContext = canvas ? canvas.getContext("2d") : null;
+      S.isCanvasReady = !!S.drawingContext;
+      if (!S.isCanvasReady) console.warn("Starfield engine: no 2D context; starfield disabled.");
+
+      Object.assign(S.interactionSettings, MESSAGE.settings);
+      S.wantsDebug = !!MESSAGE.wantsDebug;
+      S.pendingSave = MESSAGE.saved || null;
+      loadStarSprite(MESSAGE.starImage);
+
+      S.resizeStarfieldCanvas(width, height);
+      startEngineIfReady();
+      break;
+
+    case "RESIZE":
+      S.resizeStarfieldCanvas(width, height);
+      startEngineIfReady();
+      break;
+
+    case "POINTER_DOWN":
+      S.beginPointerInteraction(x, y, time);
+      break;
+
+    case "POINTER_MOVE":
+      S.updatePointerSpeed(x, y, time);
+      break;
+
+    case "RING":
+      // A ring goes through the stars from a spot on the page, or closes in on it
+      if (STAR_RINGS.length >= RINGS_MOST) STAR_RINGS.shift();
+      STAR_RINGS.push({ x: MESSAGE.x, y: MESSAGE.y, inward: !!MESSAGE.inward, start: S.getNowMs() });
+      break;
+
+    case "KEYBOARD":
+      // Merge this key's impulse; physics consumes and resets it next frame.
+      Object.assign(KEYBOARD, MESSAGE.impulse);
+      break;
+
+    case "SETTINGS":
+      Object.assign(S.interactionSettings, MESSAGE.settings);
+      break;
+
+    case "FREEZE":
+      S.isFrozen = !!MESSAGE.frozen;
+      // Send a fresh snapshot right away so the save on leave is up to date.
+      if (S.isFrozen) postSnapshot();
+      break;
+
+    case "SNAPSHOT_NOW":
+      // The page is leaving for another: a fresh snapshot for it to keep, while the stars go on moving
+      postSnapshot();
+      break;
+
+    case "INVERT_DRIFT":
+      // Immediately flips base drift velocity for every star (permanent, not an impulse).
+      for (const STAR of S.starList) {
+        STAR.vx = -STAR.vx; // Invert X drift
+        STAR.vy = -STAR.vy; // Invert Y drift
+      }
+      break;
+
+    case "REBUILD_LINKS":
+      // Forces links to disappear and fade back in over time.
+      S.linkRebuildTimer = 300;
+      break;
+
+  }
+}
+
+/* GROUP: Wire the handler */
+// Worker: listen for postMessage. Fallback: give Setup a direct function to call.
+if (IS_WORKER) {
+  self.onmessage = (EVENT) => handleMainMessage(EVENT.data);
+} else if (self.STARFIELD) {
+  self.STARFIELD.engineReceive = handleMainMessage;
+}
+
+/* #endregion 6) MESSAGES */
+
+})();
