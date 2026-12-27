@@ -4,18 +4,26 @@
   /* ===============================
    * 0) SITE VERSION (bump per deploy)
    * =============================== */
-  const SITE_VERSION = "05.08.2026.F";
+  const SITE_VERSION = "12.27.2026.C";
   window.SITE_VERSION = SITE_VERSION;
 
   /* ===============================
    * 0.5) HTML CACHE BUSTER
    * =============================== */
-  const storedVersion = localStorage.getItem("LOCAL_SITE_VERSION");
+  // A browser that blocks storage can't remember the version, so it's treated as up to date.
+  // Otherwise it would reload forever.
+  function isNewVersion(){
+    try {
+      if (localStorage.getItem("LOCAL_SITE_VERSION") === SITE_VERSION) return false;
+      // 1. Update local storage so we don't get stuck in an infinite reload loop
+      localStorage.setItem("LOCAL_SITE_VERSION", SITE_VERSION);
+      return localStorage.getItem("LOCAL_SITE_VERSION") === SITE_VERSION;
+    } catch {
+      return false;
+    }
+  }
 
-  if (storedVersion !== SITE_VERSION) {
-    // 1. Update local storage so we don't get stuck in an infinite reload loop
-    localStorage.setItem("LOCAL_SITE_VERSION", SITE_VERSION);
-
+  if (isNewVersion()) {
     // 2. Force the browser to fetch a fresh HTML file by appending the version to the URL
     const currentUrl = new URL(window.location.href);
     currentUrl.searchParams.set('v', SITE_VERSION);
@@ -29,23 +37,14 @@
     const joiner = url.includes("?") ? "&" : "?";
     return `${url}${joiner}v=${encodeURIComponent(SITE_VERSION)}`;
   }
+  window.versionedUrl = v; // The starfield asks for its own files (Starfield Setup.js)
+
   /* ===============================
    *  1) PAGE DETECTION
    * =============================== */
-  function getPageKey(){
-    let p = location.pathname.toLowerCase();
-
-    if (p.endsWith("/")) p = p.slice(0, -1);
-    if (p.endsWith(".html")) p = p.slice(0, -5);
-    if (p === "") p = "/";
-
-    if (p === "/" || p === "/index") return "home";
-    if (p === "/404") return "notfound";
-
-    return "generic";
-  }
-
-  const PAGE = getPageKey();
+  // The 404 page says so on its <html>. Its own address is whatever was typed, so the address can't tell.
+  const html = document.documentElement;
+  const IS_NOT_FOUND = html.dataset.page === "notfound";
 
   /* ===============================
    *  2) CSP-safe GA init (no inline)
@@ -64,42 +63,46 @@
   /* ===============================
    *  3) CSS mode flip
    * =============================== */
-  const html = document.documentElement;
   html.classList.remove("noJs");
-
-  if (PAGE === "home") {
-    html.classList.add("homeJs");
-  } else {
-    html.classList.add("otherJs");
-  }
 
   /* ===============================
    *  4) Inject versioned CSS
    * =============================== */
-  document.write(`<link rel="stylesheet" href="${v("/stylesheet.css")}">`);
+  document.write(`<link id="pageStyles" rel="stylesheet" href="${v("/rift.css")}">`);
 
   /* ===============================
    *  5) Append page scripts at END
    * =============================== */
-  const GLOBAL_SCRIPTS = [
+  // Starfield Setup starts Active Starfield itself, away from the page
+  const PAGE_SCRIPTS = [
     "/Javascript/Starfield Setup.js",
-    "/Javascript/Active Starfield.js",
-    "/Javascript/Layout.js",
+    "/Javascript/Room.js",
+    "/Javascript/Rift.js",
     "/Javascript/Keyboard Starfield.js"
   ];
+  if (IS_NOT_FOUND) PAGE_SCRIPTS.push("/Javascript/Debug.js", "/Javascript/Death.js");
 
   function appendScript(src){
     const s = document.createElement("script");
     s.src = v(src);
     s.async = false; // preserve order
+    // Without the rift, the page goes back to how it looks without scripts, or Home would have no menu
+    if (src === "/Javascript/Rift.js") {
+      s.onload = s.onerror = () => { if (!window.isRiftReady) html.classList.add("noJs"); };
+    }
     document.body.appendChild(s);
   }
 
+  // The scripts measure the page, so they wait for its styles. Firefox can get here before they're in.
+  // Styles that fail to load don't hold the scripts back.
   function loadPageScripts(){
-    GLOBAL_SCRIPTS.forEach(appendScript);
-
-    if (PAGE === "notfound") {
-      appendScript("/Javascript/Debug.js");
+    const styles = document.getElementById("pageStyles");
+    const start = () => PAGE_SCRIPTS.forEach(appendScript);
+    if (!styles || styles.sheet) {
+      start();
+    } else {
+      styles.addEventListener("load", start, { once: true });
+      styles.addEventListener("error", start, { once: true });
     }
   }
   
@@ -127,13 +130,6 @@
   }
   
   onDOMReady(() => {
-    const HTML = document.documentElement;
-    const BODY = document.body;
-    const CONTAINER = document.getElementById("transitionContainer");
-
-    HTML.style.overflowY = "hidden";
-    BODY.style.overflowY = "hidden";
-    CONTAINER.style.overflowY = "visible";
     loadPageScripts();
     addVersionBadge();
   });

@@ -1,3 +1,14 @@
+/* The colors and speeds this file uses */
+:root {
+  --SHADOW: 0 0 20px rgba(200, 0, 0, 1);
+  --BASE_COLOR: #bdbdbd;
+  --SLOW_TRANSFORM: 0.3s ease-out;
+  --SLOW_BORDER: 0.3s ease-out;
+  --SLOW_SHADOW: 0.7s ease-out;
+  --SLOW_COLOR: 0.5s ease-out;
+  --PLACEHOLDER_COLOR: rgba(90, 90, 90, 0.5);
+}
+
       /*==============================================================*
        *           GRAVITY CONTROLS (FOOTER DEBUG / TUNING UI)
        *==============================================================*
@@ -90,8 +101,7 @@
        *==============================*/
 
       #debugBox{
-        width: 100%;
-        max-width: 100%;
+        width: min(900px, 96vw);
         margin-top: 100vh;     /* parks footer below the first viewport with extra room for play */
         display: flex;
         flex-direction: column;
@@ -104,11 +114,21 @@
        *  2) GRID LAYOUT (ATTRACT/REPEL)
        *==============================*/
 
+      /* The controls come after the footer here, so it has no floor of its own */
+      .page > footer{ background: none; }
+
+      #debugBox hr{
+        width: 75%;
+        height: 4px;
+        border: none;
+        background: url("/Resources/Hr.webp") center / cover;
+      }
+
       .gravityGrid{
         display: grid;
         grid-template-columns: 1fr 1fr;
 
-        width: min(900px, 96vw);
+        width: 100%;
         margin: 0 auto;
 
         box-sizing: border-box;
@@ -311,3 +331,66 @@
           grid-template-columns: 1fr;
         }
       }
+
+
+      /*==============================================================*
+       *                 DYING (Death.js)
+       *==============================================================*
+       *  The 404 page's black screen: the words, the count, and the
+       *  spark to wake up at, one after the other.
+       */
+
+#death {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3vmin;
+  background: #000;
+  text-align: center;
+}
+
+#death p { margin: 0; }
+.deathWords, .deathCount, .deathWake, .deathStay { animation: deathArrive 1.6s both; }
+.deathWords { font-size: 14vmin; line-height: 1; color: #d00000; text-shadow: var(--SHADOW); animation-delay: 1s; }
+.deathCount { font-size: 6vmin; animation-delay: 2.4s; }
+
+.deathWake {
+  display: grid;
+  justify-items: center;
+  gap: 2vmin;
+  margin: 4vmin auto 0;
+  padding: 2vmin 6vmin;
+  font-size: 6vmin;
+  text-decoration: none;
+  animation-delay: 3.6s;
+}
+.deathSpark {
+  width: 3vmin;
+  height: 3vmin;
+  margin: 3vmin;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 3vmin 1.5vmin #e2c8ff, 0 0 9vmin 4vmin #8a3cff;
+  animation: deathPulse 1.1s ease-in-out infinite;
+}
+.deathStay { margin: 2vmin auto 0; font-size: max(16px, 3.4vmin); animation-delay: 5s; }
+
+/* Waking: everything goes but the spark, which comes closer */
+.waking .deathWords, .waking .deathCount, .waking .deathStay, .waking .deathWake > :last-child { visibility: hidden; }
+.waking .deathSpark { animation: deathWaking 0.9s ease-in forwards; }
+
+@keyframes deathArrive { from { opacity: 0; } }
+@keyframes deathPulse { 50% { transform: scale(0.8); } }
+@keyframes deathWaking { to { transform: scale(2.4); } }
+
+@media (prefers-reduced-motion: reduce) {
+  #death * { animation: none; }
+}

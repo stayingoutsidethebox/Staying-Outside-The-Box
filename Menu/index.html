@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" class="noJs">
+<html lang="en" class="noJs" data-rift="wheel">
   <head>
     <link rel="preload" as="image" href="/Resources/Background.webp">
     <script src="/Javascript/Boot.js"></script>
     <noscript>
-      <link rel="stylesheet" href="/stylesheet.css">
+      <link rel="stylesheet" href="/rift.css">
     </noscript>
     <title>Menu - The I Collection</title>
     <meta name="description" content="The audio book set “I Can't Stop Dying” is a psychological horror series with in-depth voice acting and cinematic sound design, with weeks of work carefully crafted into each and every episode.">
@@ -18,7 +18,8 @@
     <meta property="og:description" content="The audio book set “I Can't Stop Dying” is a psychological horror series with in-depth voice acting and cinematic sound design, with weeks of work carefully crafted into each and every episode.">
     <meta property="og:image" content="https://stayingoutsidethebox.com/Favicons/og-image.jpg">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://stayingoutsidethebox.com">
+    <meta property="og:url" content="https://stayingoutsidethebox.com/Menu/">
+    <link rel="canonical" href="https://stayingoutsidethebox.com/Menu/">
 
     <link rel="icon" href="/Favicons/favicon.ico">
     <link rel="icon" type="image/svg+xml" href="/Favicons/favicon.svg">
@@ -31,33 +32,30 @@
   </head>
   <body>
     <canvas id="constellations"></canvas>
-    <div id="transitionContainer">
-    <header>
-      <h1>Menu</h1>
-      <h2>The I Collection</h2>
-      <hr>
-      <nav class="navButtons">
-        <a  href="/">
-          <img src="/Resources/Home.png" alt="Home">
-        </a>
+    <main class="wheel">
+      <header>
+        <h1 tabindex="-1">Menu</h1>
+        <p>The I Collection</p>
+      </header>
+      <nav class="tools" aria-label="Back">
+        <a class="tool up" href="/">Back</a>
       </nav>
-      <hr>
-    </header>
-    <main>
-      <article>
-      <a  href="./ICSD">I Can't Stop Dying</a>
-      <a class="dead">(Redacted)</a>
-      <a class="dead">(Redacted)</a>
-      <a class="dead">(Redacted)</a>
-      <a class="dead">(Redacted)</a>
-      <a  href="./Library">(Redacted) Library</a>
-      <a class="dead">(Redacted)</a>
-      <a  href="./Continuity">Continuity</a>
-      </article>
-      <article>
-        <!-- (Redacted) ;* -->
-      </article>
+      <ul class="list">
+        <li><a href="/Menu/ICSD/" data-art="/Resources/Rift/Dream.webp">I Can't Stop Dying</a></li>
+        <li><span class="dead">(Redacted)</span></li>
+        <li><span class="dead">(Redacted)</span></li>
+        <li><span class="dead">(Redacted)</span></li>
+        <li><span class="dead">(Redacted)</span></li>
+        <li><a href="/Menu/Library/" data-art="/Resources/Rift/Cyterax.webp">(Redacted) Library</a></li>
+        <li><span class="dead">(Redacted)</span></li>
+        <li><a href="/Menu/Continuity/" data-art="/Resources/Rift/Living Room.webp">Continuity</a></li>
+        <li><a href="/Menu/Socials/" data-art="/Resources/Rift/Emblem.webp">Socials</a></li>
+        <li class="long">
+          <p class="fine">I Can’t Stop Dying™ and The I Collection™ are trademarks of Staying Outside The Box™ LLC<br>
+          Contact: <a href="mailto:admin@stayingoutsidethebox.com">Admin@&#8203;StayingOutsideTheBox&#8203;.com</a><br>
+          <a href="/privacy and terms.html">Privacy Policy &amp; Terms of Use</a></p>
+        </li>
+      </ul>
     </main>
-    </div>
   </body>
 </html>

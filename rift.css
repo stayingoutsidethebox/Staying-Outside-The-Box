@@ -1,0 +1,492 @@
+/*==============================================================*
+ *                     THE RIFT'S STYLES
+ *==============================================================*
+ *  For every page (html data-rift says which kind it is). Boot.js
+ *  loads this file and Rift.js moves everything. Without scripts,
+ *  section 10 stands in for it.
+ *
+ *  1) BASE
+ *  2) THE SKY (the rift's canvas, and the stars over it)
+ *  3) HOME (the title, the three lines, and the stops)
+ *  4) THE WHEEL (a menu page's links)
+ *  5) PAGES TO READ (chapters, characters, quotes, the policy)
+ *  6) ROOMS (what's behind a chapter's words)
+ *  7) BUTTONS AND THE FOOTER
+ *  8) SEALS THAT BREAK
+ *  9) LESS MOTION
+ * 10) WITHOUT SCRIPTS
+ *==============================================================*/
+
+
+/* #region 1) BASE */
+@font-face {
+  font-family: "New Rocker";
+  src: url("/New Rocker.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bone: #d6d0dc;
+  --dim: #a79fb0;
+  --blood: #ff3b3b;
+  --dead: #b04a4a;
+  --violet: #b98cff;
+}
+
+* { box-sizing: border-box; min-width: 0; }
+
+html {
+  background: #000;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* On the wheel, only the list scrolls */
+html.inside { overflow: hidden; }
+
+body {
+  margin: 0;
+  overflow-x: clip;
+  color: var(--bone);
+  font-family: "New Rocker", serif;
+  font-size: 20px;
+  line-height: 1.35;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+a, button { color: inherit; font: inherit; }
+
+h1[tabindex] { outline: none; }
+a:focus-visible, button:focus-visible {
+  outline: 3px solid var(--violet);
+  outline-offset: 6px;
+  border-radius: 8px;
+}
+
+/* A page fades in when it's opened or swapped in, and out when it's left */
+main { animation: arrive .7s .25s both; }
+main.gone { animation: leave .45s both; pointer-events: none; }
+.leaving main { animation: leave .45s both; }
+@keyframes arrive { from { opacity: 0; } }
+@keyframes leave { to { opacity: 0; } }
+/* #endregion 1) BASE */
+
+
+/* #region 2) THE SKY */
+#space, #constellations {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100lvh;
+  pointer-events: none;
+}
+#space { z-index: -2; }
+#constellations { z-index: -1; opacity: .8; }
+
+/* A device that can't draw the rift gets a still one */
+.noGl #space { background: radial-gradient(ellipse 14vh 46vh at 50% 50%, #e9d8ff 0, #8a3cff 35%, #2a0b52 70%, #000 100%); }
+
+/* The mouse is over the rift: a click goes into the stop it shows */
+.onRift, .onRift .track { cursor: pointer; }
+/* #endregion 2) THE SKY */
+
+
+/* #region 3) HOME */
+/* The page is tall and empty, so scrolling is the browser's own. What's seen is fixed over the rift */
+.track div { height: 100vh; height: 100lvh; }
+.track .approach { height: 160vh; height: 160lvh; }
+
+.over {
+  --w: clamp(150px, 30vmin, 300px);
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100lvh;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.over header { position: absolute; inset: 9vh 5vw auto; text-align: center; }
+
+h1 {
+  margin: 0;
+  font-weight: 400;
+  font-size: clamp(44px, 10vmin, 104px);
+  line-height: 1;
+  text-shadow: 0 0 30px #000, 0 0 24px #c80000;
+}
+
+.over header p { margin: 14px 0 0; color: var(--dim); }
+
+.line {
+  position: absolute;
+  inset: auto 6vw 15vh;
+  margin: 0;
+  text-align: center;
+  font-size: clamp(22px, 4vmin, 36px);
+  opacity: 0;
+  text-shadow: 0 0 14px #000, 0 0 6px #000;
+}
+
+.stop {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--w);
+  margin: calc(var(--w) * -.62) calc(var(--w) * -.5);
+  text-align: center;
+  text-decoration: none;
+  pointer-events: auto;
+  opacity: 0;
+  will-change: transform;
+}
+
+.disc {
+  display: block;
+  position: relative;
+  width: 74%;
+  aspect-ratio: 1;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: #07030c;
+  transition: transform .3s;
+}
+.disc img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.disc::after { content: ""; position: absolute; inset: -7%; background: url("/Resources/Rift/Ring.webp") center / contain; }
+
+.stop b {
+  display: block;
+  font-weight: 400;
+  font-size: calc(var(--w) * .145);
+  line-height: 1.05;
+  text-shadow: 0 0 10px #000, 0 0 24px #000, 0 2px 3px #000;
+  transition: color .3s, text-shadow .4s;
+}
+a.stop:hover .disc, a.stop.hot .disc { transform: scale(1.06); }
+a.stop:hover b, a.stop.hot b { color: var(--blood); text-shadow: 0 0 20px #c80000, 0 0 6px #000; }
+.stop.dead b { color: var(--dead); }
+.stop.dead .disc { background: repeating-linear-gradient(0deg, #120708 0 3px, #050203 3px 6px); }
+
+/* A sealed one that's knocked on */
+.knocked .disc { animation: knock .45s; }
+@keyframes knock { 20%, 60% { transform: translateX(-5px) rotate(-2deg); } 40%, 80% { transform: translateX(5px) rotate(2deg); } }
+/* #endregion 3) HOME */
+
+
+/* #region 4) THE WHEEL */
+.wheel { position: fixed; inset: 0; }
+
+.wheel header {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto;
+  padding: 72px 5vw 34px;
+  text-align: center;
+  pointer-events: none;
+  background: linear-gradient(#05010b 50%, #05010b00);
+}
+.wheel h1 { font-size: clamp(26px, 4.6vmin, 44px); color: var(--violet); text-shadow: none; outline: none; }
+.wheel header p { margin: 4px 0 0; font-size: 17px; color: var(--dim); }
+
+.list {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 40vh 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  perspective: 900px;
+  scrollbar-width: none;
+}
+.list::-webkit-scrollbar { display: none; }
+.list li { min-height: 20vh; display: grid; place-items: center; text-align: center; }
+
+.list a, .list span, .list p {
+  max-width: 92vw;
+  margin: 0;
+  padding: 8px 16px;
+  font-weight: 400;
+  font-size: clamp(38px, 9vmin, 92px);
+  line-height: 1;
+  text-decoration: none;
+  text-shadow: 0 0 18px #000, 0 0 5px #000;
+  transition: color .3s, text-shadow .4s;
+  will-change: transform;
+}
+.list a:hover { color: var(--blood); text-shadow: 0 0 22px #c80000, 0 0 5px #000; }
+/* A heading is small and spaced out, with a line running off each side, so it can't be taken for a link */
+.list li:has(> h2) { min-height: 13vh; }
+.list h2, .page h2 {
+  display: flex;
+  align-items: center;
+  gap: .9em;
+  width: min(88vw, 30em);
+  margin: 0;
+  font-weight: 400;
+  font-size: clamp(19px, 3.5vmin, 34px);
+  line-height: 1.2;
+  letter-spacing: .14em;
+  color: #b39ad6;
+  text-shadow: 0 0 10px #000, 0 0 4px #000;
+}
+.list h2::before, .list h2::after, .page h2::before, .page h2::after { content: ""; flex: 1; min-width: 24px; height: 1px; background: linear-gradient(90deg, #a58bc900, #a58bc9b0); }
+.list h2::after, .page h2::after { transform: scaleX(-1); }
+.list .dead { color: var(--dead); }
+.list .premium { text-shadow: 0 0 22px #a020c0, 0 0 5px #000; }
+.list p { max-width: min(92vw, 34em); font-size: clamp(18px, 2.6vmin, 26px); line-height: 1.5; }
+.list .fine { font-size: 17px; color: var(--dim); }
+.list .fine a { display: inline; padding: 0; font-size: inherit; text-decoration: underline; }
+
+/* #endregion 4) THE WHEEL */
+
+
+/* #region 5) PAGES TO READ */
+/* These scroll as any page does, over the inside of the rift */
+.page {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100lvh;
+  font-size: clamp(21px, 2.9vmin, 32px);
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+/* The dark behind the words */
+.page::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(90deg, #05010b40, #05010bc7 max(0px, calc(50% - 20em)), #05010bc7 min(100%, calc(50% + 20em)), #05010b40);
+  pointer-events: none;
+}
+/* Being left: held where it was on the screen while it fades */
+.page.held { position: fixed; left: 0; width: 100%; }
+
+.page > * { width: min(100% - 10vw, 34em); margin-inline: auto; }
+.page > header { padding: 84px 0 1.2em; }
+.page h1 { font-size: clamp(40px, 9vmin, 92px); }
+.page h1:not([class]) { color: var(--bone); }
+.page > header p { margin: .5em 0 0; color: var(--dim); }
+.page > footer { width: 100%; margin-top: auto; }
+.page footer p { margin: 0 auto 10px; }
+.page > .tools { position: fixed; width: auto; margin: 0; }
+.page article { margin-bottom: 1.5em; }
+.page p { margin: 0 0 .55em; text-shadow: 0 0 6px #000; }
+.page h2 { width: 100%; margin: 2.6em 0 1.1em; font-size: clamp(20px, 3.3vmin, 34px); }
+.page h3 { margin: 1.8em 0 .5em; font-weight: 400; font-size: 1.08em; color: var(--violet); }
+.page strong { font-weight: 400; color: #a99bbd; }
+.page .premium { text-shadow: 0 0 18px #a020c0, 0 0 5px #000; }
+.page a:not(.tool) { text-decoration-color: var(--violet); text-underline-offset: .18em; }
+.page a:not(.tool):hover { color: var(--blood); }
+
+.portrait { position: relative; width: clamp(170px, 40vmin, 380px) !important; aspect-ratio: 1; margin: 1.2em auto 2em; }
+.portrait img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.portrait::after { content: ""; position: absolute; inset: -7%; background: url("/Resources/Rift/Ring.webp") center / contain; }
+
+/* Opens and folds a part of a chapter */
+.page [data-toggle] {
+  display: block;
+  width: auto;
+  min-height: 48px;
+  margin: 1em auto;
+  padding: 8px 28px;
+  border: 1px solid #ffffff4d;
+  border-radius: 30px;
+  background: #0a0410c9;
+  cursor: pointer;
+  transition: color .3s, border-color .3s;
+}
+.page [data-toggle]:hover { border-color: var(--blood); color: var(--blood); }
+
+/* Long and plain, so it's lined up on the left */
+.legal article { text-align: left; }
+
+/* Who's speaking, in their own color */
+.page p:is(.roman, .sage, .elena, .iris, .darian, .walter, .trent, .dave, .fireRider, .sidecharacter) { margin: 1.7em 0 .15em; font-weight: bold; }
+.page h2 + p[class] { margin-top: 0; }
+.roman, .sage { color: red; }
+.elena { color: yellow; }
+.iris, .darian { color: #6d7dff; }
+.walter { color: #b8743c; }
+.trent { color: orange; }
+.dave { color: pink; }
+.fireRider { color: #e04545; }
+.sidecharacter { color: gray; }
+/* #endregion 5) PAGES TO READ */
+
+
+/* #region 6) ROOMS */
+/* Room.js puts one layer here for each place in the chapter and turns on the one being read. Each is kept dark and out
+   of focus, so the words stay easy to read. Where there's no place, the inside of the rift shows */
+#rooms { position: fixed; z-index: -2; top: 0; left: 0; width: 100%; height: 100vh; height: 100lvh; overflow: hidden; pointer-events: none; }
+#rooms.gone { animation: leave .45s both; }
+.room { position: absolute; inset: -3vmin; opacity: 0; background-position: center; background-size: cover; transition: opacity 2.5s ease-in-out; }
+.room.on { opacity: 1; }
+.room:not(.storm) { filter: blur(5px); }
+
+.room.bedroom { background-image: linear-gradient(rgba(4, 6, 14, 0.62), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Bedroom.webp"); }
+.room.house { background-image: linear-gradient(rgba(12, 7, 0, 0.62), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Living Room.webp"); }
+.room.dusk { background-image: linear-gradient(rgba(70, 26, 0, 0.62), rgba(20, 0, 20, 0.82)), url("/Resources/Rift/Living Room.webp"); }
+.room.night { background-image: linear-gradient(rgba(0, 4, 18, 0.8), rgba(0, 0, 6, 0.9)), url("/Resources/Rift/Living Room.webp"); }
+.room.basement { background-image: linear-gradient(rgba(0, 2, 4, 0.6), rgba(0, 0, 0, 0.8)), url("/Resources/Rift/Basement.webp"); }
+.room.blood { background-image: linear-gradient(rgba(70, 0, 0, 0.68), rgba(16, 0, 0, 0.88)), url("/Resources/Rift/Basement.webp"); }
+
+/* One candle in the dark, never quite steady */
+.room.candle { background-image: radial-gradient(ellipse at 50% 62%, rgba(60, 24, 0, 0.42), rgba(0, 0, 0, 0.93) 68%), url("/Resources/Rift/Basement.webp"); }
+.room.candle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 62%, rgba(255, 140, 40, 0.16), rgba(0, 0, 0, 0) 55%);
+  animation: candle 5s ease-in-out infinite;
+}
+@keyframes candle { 0%, 100% { opacity: 0.9; } 18% { opacity: 0.55; } 26% { opacity: 1; } 47% { opacity: 0.7; } 63% { opacity: 1; } 74% { opacity: 0.6; } }
+
+/* Rain, and lightning a long way off: one soft swell of light, far under what's unsafe for the eyes */
+.room.storm { background-image: linear-gradient(#0b1220, #04060c 55%, #020304); }
+.room.storm::before {
+  content: "";
+  position: absolute;
+  inset: -30% -20%;
+  background: repeating-linear-gradient(100deg, rgba(150, 175, 215, 0) 0 11px, rgba(150, 175, 215, 0.1) 11px 12px, rgba(150, 175, 215, 0) 12px 31px);
+  -webkit-mask-image: repeating-linear-gradient(to bottom, #000 0 9vh, transparent 13vh 20vh);
+  mask-image: repeating-linear-gradient(to bottom, #000 0 9vh, transparent 13vh 20vh);
+  animation: rain 0.7s linear infinite;
+}
+@keyframes rain { to { transform: translate(-3.5vh, 20vh); } }
+.room.storm::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: radial-gradient(ellipse at 70% 0, rgba(150, 175, 235, 0.42), rgba(60, 80, 140, 0) 65%);
+  animation: lightning 11s ease-out infinite;
+}
+@keyframes lightning { 0%, 62% { opacity: 0; } 64% { opacity: 0.8; } 78%, 100% { opacity: 0; } }
+
+/* Only the room that's showing moves */
+.room:not(.on)::before, .room:not(.on)::after { animation: none; }
+/* #endregion 6) ROOMS */
+
+
+/* #region 7) BUTTONS AND THE FOOTER */
+.tools { position: absolute; z-index: 3; top: 14px; left: 14px; display: flex; gap: 10px; }
+.tool {
+  min-height: 44px;
+  padding: 7px 16px;
+  border: 1px solid #ffffff38;
+  border-radius: 22px;
+  background: #0a0410c9;
+  font-size: 18px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.tool:hover { border-color: var(--blood); color: var(--blood); }
+#sound { position: fixed; z-index: 3; top: 14px; right: 14px; }
+
+footer {
+  position: relative;
+  padding: 90px 6vw 60px;
+  text-align: center;
+  font-size: 16px;
+  color: var(--dim);
+  background: linear-gradient(#0000, #000 60px);
+}
+footer p { margin: 0 auto 10px; max-width: 60ch; }
+footer .about { margin-bottom: 40px; max-width: 34em; font-size: clamp(20px, 3vmin, 28px); color: var(--bone); }
+
+#versionBadge { position: fixed; z-index: 9; bottom: 4px; left: 6px; font: 10px monospace; opacity: .45; pointer-events: none; }
+/* #endregion 7) BUTTONS AND THE FOOTER */
+
+
+/* #region 8) SEALS THAT BREAK */
+/* A newly opened page rolls in still sealed. Its seal cracks when it reaches the middle (Rift.js, section 6) */
+.sealed .name { display: none; }
+.sealed .seal { color: var(--dead); }
+.stop.sealed .disc { background: repeating-linear-gradient(0deg, #120708 0 3px, #050203 3px 6px); }
+.stop.sealed .disc img { opacity: 0; }
+.breaking .disc { animation: knock .5s 2; }
+.breaking .seal { display: inline-block; animation: crack 1s forwards; }
+@keyframes crack {
+  15%, 45% { transform: translateX(-3px) skewX(-6deg); }
+  30%, 60% { transform: translateX(3px) skewX(7deg); color: #fff; }
+  100% { transform: scale(1.5); opacity: 0; filter: blur(6px); color: var(--violet); }
+}
+.opened .name { animation: opened 1.2s; }
+.opened .disc img { animation: opened 1.2s; }
+@keyframes opened { from { opacity: 0; filter: blur(8px) brightness(4); } }
+/* #endregion 8) SEALS THAT BREAK */
+
+
+/* #region 9) LESS MOTION */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01s !important; animation-delay: 0s !important; transition-duration: .01s !important; }
+  #constellations { display: none; }
+  .room::before, .room::after { animation: none !important; }
+}
+/* #endregion 9) LESS MOTION */
+
+
+/* #region 10) WITHOUT SCRIPTS */
+/* Boot.js takes noJs off the page at once, so none of this shows when scripts run */
+.noJs #constellations { z-index: -3; opacity: 1; background: #000 url("/Resources/Background.webp") center / cover; }
+
+/* The rift: a glow, and a jagged slit of light with the dark in it */
+.noJs .home::before, .noJs .home::after {
+  content: "";
+  position: fixed;
+  z-index: -2;
+  left: 50%;
+  top: 0;
+  height: 100vh;
+  translate: -50% 0;
+  pointer-events: none;
+}
+.noJs .home::before { width: min(110vh, 100vw); background: radial-gradient(ellipse 50% 50%, #8a3cff8c, #5a1ec83d 45%, #0000 72%); }
+.noJs .home::after {
+  z-index: -1;
+  width: min(30vh, 46vw);
+  background: radial-gradient(ellipse 42% 47%, #0b0216 0 45%, #3b1080 72%, #a35cff 90%, #f3e4ff);
+  clip-path: polygon(52% 1%, 60% 11%, 74% 17%, 70% 24%, 88% 33%, 82% 41%, 97% 50%, 90% 58%, 93% 64%, 74% 74%, 77% 81%, 60% 90%, 50% 99%, 42% 89%, 30% 82%, 33% 75%, 13% 65%, 19% 57%, 4% 48%, 14% 40%, 11% 33%, 29% 23%, 27% 16%, 43% 10%);
+}
+
+/* The stops scroll by in the page itself, left and right of it */
+.noJs .over { position: static; height: auto; overflow: visible; }
+.noJs .over header { position: static; padding: 9vh 5vw 0; }
+.noJs .line { position: static; margin: 38vh 6vw 0; opacity: 1; }
+.noJs .stops { display: grid; padding: 45vh 0 25vh; }
+.noJs .stop { position: relative; left: auto; top: auto; margin: 0; opacity: 1; margin-bottom: 26vh; }
+.noJs .stop:nth-child(odd) { justify-self: end; margin-right: min(calc(50% + 21vh), calc(100% - var(--w) - 6px)); }
+.noJs .stop:nth-child(even) { justify-self: start; margin-left: min(calc(50% + 21vh), calc(100% - var(--w) - 6px)); }
+.noJs .track { display: none; }
+
+/* Through the rift. Buttons and the star controls do nothing without scripts, and every part of a chapter is open */
+.noJs .page button, .noJs #debugBox { display: none; }
+.noJs .wheel, .noJs .page { background: radial-gradient(ellipse at 25% 30%, #5b1fb059, #0000 55%), radial-gradient(ellipse at 80% 75%, #7a2bd04d, #0000 50%), #05010be0; }
+
+/* Where a browser can tie an animation to scrolling, everything still rolls like a wheel */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .noJs .stop, .noJs .list li > * { animation: roll linear both; animation-timeline: view(); }
+    .noJs .line { animation: glimpse linear both; animation-timeline: view(); }
+  }
+}
+@keyframes roll {
+  0% { opacity: 0; transform: rotateX(-60deg) scale(.35); }
+  50% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: rotateX(60deg) scale(.35); }
+}
+@keyframes glimpse { 0%, 100% { opacity: 0; } 35%, 65% { opacity: 1; } }
+/* #endregion 10) WITHOUT SCRIPTS */

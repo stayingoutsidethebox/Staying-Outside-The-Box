@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" class="noJs">
+<html lang="en" class="noJs" data-rift="wheel">
   <head>
     <link rel="preload" as="image" href="/Resources/Background.webp">
     <script src="/Javascript/Boot.js"></script>
     <noscript>
-      <link rel="stylesheet" href="/stylesheet.css">
+      <link rel="stylesheet" href="/rift.css">
     </noscript>
     <title>(Redacted) Library - (Redacted)</title>
     <meta name="description" content="The audio book set “I Can't Stop Dying” is a psychological horror series with in-depth voice acting and cinematic sound design, with weeks of work carefully crafted into each and every episode.">
@@ -18,7 +18,8 @@
     <meta property="og:description" content="The audio book set “I Can't Stop Dying” is a psychological horror series with in-depth voice acting and cinematic sound design, with weeks of work carefully crafted into each and every episode.">
     <meta property="og:image" content="https://stayingoutsidethebox.com/Favicons/og-image.jpg">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://stayingoutsidethebox.com">
+    <meta property="og:url" content="https://stayingoutsidethebox.com/Menu/Library/">
+    <link rel="canonical" href="https://stayingoutsidethebox.com/Menu/Library/">
 
     <link rel="icon" href="/Favicons/favicon.ico">
     <link rel="icon" type="image/svg+xml" href="/Favicons/favicon.svg">
@@ -31,31 +32,26 @@
   </head>
   <body>
     <canvas id="constellations"></canvas>
-    <div id="transitionContainer">
-    <header>
-      <h1>(Redacted) Library</h1>
-      <h2>(Redacted)</h2>
-      <hr>
-      <nav class="navButtons">
-        <a  href="../">
-          <img src="/Resources/Back.png" alt="Back">
-        </a>
-        <a  href="/">
-          <img src="/Resources/Home.png" alt="Home">
-        </a>
+    <main class="wheel">
+      <header>
+        <h1 tabindex="-1">(Redacted) Library</h1>
+        <p>(Redacted)</p>
+      </header>
+      <nav class="tools" aria-label="Back">
+        <a class="tool up" href="/">Back</a>
       </nav>
-      <hr>
-      <p>The distance between universes is (Redacted)</p>
-      <hr>
-    </header>
-    <main>
-      <article>
-      <a  href="./Book of Blood">Book of Blood</a>
-      <a class="dead premium">(Premium)</a>
-      <a class="dead premium">(Premium)</a>
-      <a class="dead premium">(Premium)</a>
-      </article>
+      <ul class="list">
+        <li class="long"><p data-art="/Resources/Rift/Cyterax.webp">The distance between universes is (Redacted)</p></li>
+        <li><a href="/Menu/Library/Book of Blood/" data-art="/Resources/Rift/Cyterax.webp">Book of Blood</a></li>
+        <li><span class="dead premium">(Premium)</span></li>
+        <li><span class="dead premium">(Premium)</span></li>
+        <li><span class="dead premium">(Premium)</span></li>
+        <li class="long">
+          <p class="fine">I Can’t Stop Dying™ and The I Collection™ are trademarks of Staying Outside The Box™ LLC<br>
+          Contact: <a href="mailto:admin@stayingoutsidethebox.com">Admin@&#8203;StayingOutsideTheBox&#8203;.com</a><br>
+          <a href="/privacy and terms.html">Privacy Policy &amp; Terms of Use</a></p>
+        </li>
+      </ul>
     </main>
-    </div>
   </body>
 </html>
