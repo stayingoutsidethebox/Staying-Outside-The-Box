@@ -1,4 +1,3 @@
-// thank heavens for chatGPT <3
 // Starfield Setup: builds the STARFIELD namespace, storage, utilities, UI bindings,
 // resize math, animation loop bootstrap. Active Starfield owns physics/render/input.
 

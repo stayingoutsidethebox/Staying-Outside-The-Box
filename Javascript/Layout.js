@@ -1,4 +1,3 @@
-// thank heavens for chatGPT <3
 // Layout + page transitions controller for StayingOutsideTheBox.
 // This file owns navigation animations, bfcache hygiene, and touch-safe tap handling.
 // Starfield is treated as a “passenger” that we freeze/save during transitions.

@@ -1,4 +1,3 @@
-// thank heavens for chatGPT <3                                           // Credit header
 // Active Starfield: owns physics, rendering, and pointer input.           // File purpose
 // Requires Starfield Setup.js to have created window.STARFIELD and canvas state. // Dependency note
 

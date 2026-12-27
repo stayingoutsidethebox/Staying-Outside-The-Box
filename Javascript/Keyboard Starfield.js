@@ -1,4 +1,3 @@
-// thank heavens for chatGPT <3
 // Keyboard-driven impulse controller for the Starfield engine.
 // This file translates discrete key presses into one-frame forces
 // written onto window.KEYBOARD for Active Starfield to consume.
