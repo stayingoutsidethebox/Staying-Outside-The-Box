@@ -2,7 +2,7 @@
 // Staying shows the ordinary 404 page underneath, with its star controls.
 (function death() {
   "use strict";
-  const page = document.getElementById("transitionContainer");
+  const page = document.querySelector("main");
   if (!page) return;
   const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const WAKE_AFTER_MS = 9000;
@@ -28,11 +28,13 @@
   const wake = make("a", "deathWake");
   wake.href = "/";
   wake.append(make("span", "deathSpark"), make("span", "", "Wake up"));
-  const stay = make("button", "deathStay", "Stay");
+  const stay = make("button", "tool deathStay", "Stay");
   stay.type = "button";
   dark.append(words, count, wake, stay);
   document.body.append(dark);
-  page.inert = true;
+  // Nothing under the dark can be reached until it's gone
+  const under = [...document.body.children].filter((element) => element !== dark);
+  under.forEach((element) => { element.inert = true; });
 
   // It wakes by itself, unless somebody touches anything first: then it waits for them
   let waking = 0;
@@ -56,7 +58,7 @@
   });
   stay.addEventListener("click", () => {
     letThemChoose();
-    page.inert = false;
+    under.forEach((element) => { element.inert = false; });
     dark.remove();
     page.querySelector("a")?.focus({ preventScroll: true });
   });

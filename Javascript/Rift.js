@@ -1,5 +1,6 @@
-// Rift: the homepage's tear in space, and the wheel of links behind it (every page with html data-rift).
-// Each menu page is a real page of its own. Going between them swaps only the <main>, so the rift, the stars,
+// Rift: the homepage's tear in space, and everything behind it. <html data-rift> says which kind of page it is:
+// "home" (the stops), "wheel" (a menu page's links), or "page" (something to read).
+// Each one is a real page of its own. Going between them swaps only the <main>, so the rift, the stars,
 // and the sound never stop. If a swap can't happen, the link opens the ordinary way.
 
 /*======================================================================
@@ -8,7 +9,7 @@
  *  1) SETUP
  *  2) THE PAGE ON SCREEN (home's stops, or a wheel's rows)
  *  3) GOING BETWEEN PAGES
- *  4) POINTER + KEYS (the picture inside the rift is a link too)
+ *  4) POINTER, KEYS, AND COMING TO REST
  *  5) SOUND
  *  6) SEALS (how to open a sealed page)
  *  7) DRAWING THE RIFT (the shader)
@@ -58,7 +59,8 @@
    * #region 2) THE PAGE ON SCREEN
    *==================================================================*/
   let main = document.querySelector("main");
-  let isHome = ROOT.dataset.rift === "home";
+  let kind = ROOT.dataset.rift;
+  let isHome = kind === "home";
   let stops = [];       // Home: { element, link, art }
   let lines = [];       // Home: the three opening lines
   let title = null;     // Home: the title at the top
@@ -68,7 +70,8 @@
   let view = { width: 1, height: 1 };
 
   function setUp() {
-    ROOT.classList.toggle("inside", !isHome);
+    ROOT.classList.toggle("inside", kind === "wheel");
+    ROOT.classList.toggle("reading", kind === "page");
     stops = []; lines = []; rows = []; list = title = null;
 
     if (isHome) {
@@ -86,8 +89,9 @@
         });
         return { element, link: element.matches("a") ? element : null, art: cellFor(element.querySelector("img")?.getAttribute("src")), seal: sealOn(element) };
       });
-    } else {
+    } else if (kind === "wheel") {
       list = main.querySelector(".list");
+      list.scrollTop = 0;
       rows = [...list.children].map((item) => {
         const element = item.firstElementChild;
         element.addEventListener("focus", () => {
@@ -95,7 +99,13 @@
         });
         return { item, element, art: cellFor(element.dataset.art), seal: sealOn(element), middle: 0, height: 1 };
       });
+    } else {
+      for (const button of main.querySelectorAll("[data-toggle]")) {
+        button.setAttribute("aria-controls", button.dataset.toggle);
+        button.setAttribute("aria-expanded", !document.getElementById(button.dataset.toggle)?.hidden);
+      }
     }
+    window.Room?.enter(main);
     measure();
   }
 
@@ -110,7 +120,11 @@
     }
   }
   addEventListener("resize", measure);
-  document.fonts?.ready.then(measure);
+  document.fonts?.ready.then(() => {
+    const wasFirst = list && Math.abs(list.scrollTop - firstSpot()) < 2;
+    measure();
+    if (wasFirst) { goTo(firstSpot()); comeToRest(); }
+  });
 
   // Which stop is in the middle, as a number that slides between them (below 0 on the way in)
   const homeAt = () => scrollY / screenHeight - APPROACH;
@@ -128,18 +142,18 @@
   let isLeaving = false;     // Going to a page that isn't a rift page
   let here = decodeURI(location.pathname);
 
-  const scrollSpot = () => (isHome ? scrollY : list.scrollTop);
-  const goTo = (spot) => { if (isHome) scrollTo(0, spot); else list.scrollTop = spot; };
-  const isMenuPage = (path) => path.endsWith("/");
+  const scrollSpot = () => (list ? list.scrollTop : scrollY);
+  const goTo = (spot) => { if (list) list.scrollTop = spot; else scrollTo(0, spot); };
+  const isPage = (path) => !/\.(jpe?g|png|webp|svg|mp3)$/i.test(path); // (Pictures open the ordinary way)
 
   function readPage(path) {
     if (!pages.has(path)) {
       const reading = fetch(path).then(async (answer) => {
         if (!answer.ok) throw Error(answer.status);
         const page = new DOMParser().parseFromString(await answer.text(), "text/html");
-        const kind = page.documentElement.dataset.rift;
-        if (!kind || !page.querySelector("main")) throw Error("not a rift page");
-        return { kind, title: page.title, main: page.querySelector("main") };
+        const itsKind = page.documentElement.dataset.rift;
+        if (!itsKind || !page.querySelector("main")) throw Error("not a rift page");
+        return { kind: itsKind, title: page.title, main: page.querySelector("main") };
       });
       // A failed try isn't kept, so the next one starts over
       reading.catch(() => pages.delete(path));
@@ -152,7 +166,7 @@
   function readAhead() {
     const wait = window.requestIdleCallback || ((run) => setTimeout(run, 600));
     wait(() => main.querySelectorAll("a[href]").forEach((link) => {
-      if (link.origin === location.origin && isMenuPage(link.pathname)) readPage(link.pathname).catch(() => {});
+      if (link.origin === location.origin && isPage(link.pathname)) readPage(link.pathname).catch(() => {});
     }));
   }
 
@@ -160,7 +174,8 @@
   async function go(address, { isBack = false } = {}) {
     const next = new URL(address, location.href);
     if (isLeaving) return;
-    if (!isMenuPage(next.pathname)) return leaveFor(next.href);
+    // The 404 page's own scripts stay with it
+    if (!isPage(next.pathname) || ROOT.dataset.page === "notfound") return leaveFor(next.href);
     if (decodeURI(next.pathname) === here && !isBack) return;
 
     const mine = ++turn;
@@ -172,20 +187,29 @@
     const from = here;
     here = decodeURI(next.pathname);
     if (!isBack) {
-      history.replaceState({ spot: spots.get(from) }, "");
-      history.pushState({}, "", next.pathname);
+      history.replaceState({ ...history.state, spot: spots.get(from) }, "");
+      history.pushState({ hasBack: true }, "", next.pathname);
     }
-    swapIn(page, from, isBack || from.startsWith(here));
+    swapIn(page, from, isBack || isUnder(from, here));
   }
+
+  // Is this page somewhere below that one in the menu?
+  const isUnder = (path, parent) => path.startsWith(parent.endsWith("/") ? parent : parent + "/");
 
   function swapIn(page, from, isReturning) {
     const old = main;
     const wasHome = isHome;
+    // A page that scrolls is held where it was on the screen while it fades
+    if (kind === "page") {
+      old.style.top = `${-scrollY}px`;
+      old.classList.add("held");
+    }
     old.classList.add("gone");
     old.inert = true;
     whenFaded(old).then(() => old.remove());
 
-    isHome = page.kind === "home";
+    kind = page.kind;
+    isHome = kind === "home";
     main = document.importNode(page.main, true);
     // The page being left stays in the flow until it has faded, so the new one goes above it
     document.body.insertBefore(main, old);
@@ -194,12 +218,13 @@
     readAhead();
 
     // Coming back lands where it was left, or on the stop the page belongs to
-    let spot = isReturning ? spots.get(here) : 0;
+    let spot = isReturning ? spots.get(here) : undefined;
     if (isHome && !(spot > screenHeight)) {
       const stop = stops.findIndex(({ link }) => link && from.startsWith(decodeURI(link.pathname)));
-      spot = stop < 0 ? 0 : (APPROACH + stop) * screenHeight;
+      spot = stop < 0 ? spot : (APPROACH + stop) * screenHeight;
     }
-    goTo(spot || 0);
+    goTo(spot ?? firstSpot());
+    comeToRest();
 
     const cameFrom = isReturning && [...main.querySelectorAll("a[href]")].find((link) => from.startsWith(decodeURI(link.pathname)) && link.origin === location.origin && !link.matches(".tool") && decodeURI(link.pathname) !== "/");
     (cameFrom || main.querySelector("h1[tabindex]"))?.focus({ preventScroll: true });
@@ -229,7 +254,7 @@
   }
   document.addEventListener("visibilitychange", () => restStars(document.hidden));
   addEventListener("pagehide", () => {
-    history.replaceState({ spot: scrollSpot() }, "");
+    history.replaceState({ ...history.state, spot: scrollSpot() }, "");
     restStars(true);
   });
   addEventListener("pageshow", () => {
@@ -241,7 +266,7 @@
 
 
   /*====================================================================
-   * #region 4) POINTER + KEYS
+   * #region 4) POINTER, KEYS, AND COMING TO REST
    *==================================================================*/
   const aim = { x: 0, y: 0 };
   let lastMoved = performance.now(); // The last sign of anyone
@@ -269,6 +294,8 @@
 
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const fold = event.target.closest("[data-toggle]");
+    if (fold) return foldPart(fold);
     const link = event.target.closest("a[href]");
     if (!link) {
       if (!event.target.closest("button, footer") && isInRift(event.clientX, event.clientY)) openFromRift();
@@ -277,8 +304,23 @@
     // New tabs, email, and other sites open the ordinary way
     if (link.target || link.origin !== location.origin) return;
     event.preventDefault();
-    go(link.href);
+    // The policy is reached from everywhere, so its Back goes to wherever that was
+    if ("back" in link.dataset && history.state?.hasBack) history.back();
+    else go(link.href);
   });
+
+  // Folds a part of a chapter away, or opens it. Folded from its end, the page goes back to its start
+  function foldPart(button) {
+    const part = document.getElementById(button.dataset.toggle);
+    if (!part) return;
+    part.hidden = !part.hidden;
+    const buttons = [...main.querySelectorAll(`[data-toggle="${part.id}"]`)];
+    buttons.forEach((one) => one.setAttribute("aria-expanded", !part.hidden));
+    if (part.hidden && button !== buttons[0]) {
+      buttons[0].scrollIntoView({ block: "center" });
+      buttons[0].focus({ preventScroll: true });
+    }
+  }
 
   addEventListener("pointermove", (event) => {
     aim.x = event.clientX / view.width - .5;
@@ -293,9 +335,70 @@
     addEventListener(sign, () => { lastMoved = performance.now(); }, { passive: true });
   }
   addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !isHome) go(main.querySelector(".up").href);
+    if (event.key === "Escape") main.querySelector(".up")?.click();
   });
-  /* #endregion 4) POINTER + KEYS */
+
+  // Once scrolling stops, the page glides on to the next stop (or row) in the direction it was going. The browser's
+  // own snapping isn't used: it pulls back every small turn of a mouse wheel, until the page can't be scrolled at all.
+  const REST_AFTER_MS = 140;
+  let rest = 0;               // The last place it came to rest
+  let scrolledAt = 0;         // When it last moved, 0 once that's been dealt with
+  let stillFrames = 0;        // Frames drawn since then: on a slow device, one can take longer than the wait
+  let glide = null;           // { from, to, start, lasts }
+  let isHeld = false;         // A finger is on it
+
+  const comeToRest = () => { rest = scrollSpot(); scrolledAt = 0; glide = null; };
+
+  // Every place it can rest. Headings on a wheel are passed over
+  function restingSpots() {
+    if (isHome) return stops.map((stop, i) => (APPROACH + i) * screenHeight);
+    return rows.filter(({ element }) => !element.matches("h2")).map(({ middle }) => middle - list.clientHeight / 2);
+  }
+  const firstSpot = () => (kind === "wheel" ? Math.max(0, restingSpots()[0]) : 0);
+
+  function noticeScroll() {
+    if (glide || kind === "page") return;
+    scrolledAt = performance.now();
+    stillFrames = 0;
+  }
+  addEventListener("scroll", noticeScroll, { passive: true, capture: true });
+
+  function letGo() {
+    if (!glide) return;
+    glide = null;
+    scrolledAt = performance.now();
+    stillFrames = 0;
+  }
+  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(sign, letGo, { passive: true, capture: true });
+  addEventListener("touchstart", () => { isHeld = true; }, { passive: true });
+  for (const sign of ["touchend", "touchcancel"]) addEventListener(sign, (event) => { isHeld = event.touches.length > 0; }, { passive: true });
+
+  function glideToRest(ms) {
+    if (glide) {
+      const along = clamp((ms - glide.start) / glide.lasts);
+      goTo(glide.from + (glide.to - glide.from) * ease(along));
+      if (along === 1) comeToRest();
+      return;
+    }
+    if (!scrolledAt || isHeld || STILL.matches || ++stillFrames < 4 || ms - scrolledAt < REST_AFTER_MS) return;
+    scrolledAt = 0;
+    const spot = scrollSpot(), spots = restingSpots();
+    const gap = isHome ? screenHeight : view.height * .2;
+    // On the way in, and past the last one, it's left alone
+    if (!spots.length || spot < spots[0] - gap * .3 || spot > spots.at(-1) + gap * .12) { rest = spot; return; }
+    const moved = spot - rest;
+    // Hardly moved: left there, and small moves add up until they count. It's never pulled back
+    if (Math.abs(moved) < gap * .03) return;
+    const slack = gap * .1;   // Just past the next one still counts as there
+    const to = moved > 0
+      ? spots.find((one) => one > rest + 1 && one >= spot - slack) ?? spots.at(-1)
+      : spots.findLast((one) => one < rest - 1 && one <= spot + slack) ?? spots[0];
+    if (Math.abs(to - spot) < 1) { rest = spot; return; }
+    // A step back to one just passed happens once. Whatever comes next is counted from there
+    if ((to - spot) * moved < 0) rest = to;
+    glide = { from: spot, to, start: ms, lasts: 260 + 340 * Math.min(1, Math.abs(to - spot) / gap) };
+  }
+  /* #endregion 4) POINTER, KEYS, AND COMING TO REST */
 
 
   /*====================================================================
@@ -396,17 +499,17 @@ float ragged(float y, float s){ return .55+.5*n1(y*8.+s+time*.05)+.3*n1(y*23.+s)
 // The pictures are on one sheet, "across" of them to a row
 vec3 cellArt(float c, vec2 uv){ uv=clamp(uv,.004,.996); vec2 o=vec2(mod(c,across), floor(c/across+.001)); return texture2D(art,(o+uv)/across).rgb; }
 vec3 stain(vec3 c){ float l=dot(c,vec3(.3,.55,.15)); c=mix(l*vec3(1.15,.72,1.6), c, .5)*1.5; return c/(1.+max(l-.12,0.)*2.1); }
-// Two eyes, slanted, with slits that follow you
+// Two eyes, slanted, with round pupils that follow you
 vec3 eyes(vec3 c, vec2 q){
   float side=q.x<0.?-1.:1.; vec2 e=vec2(abs(q.x)-.038, q.y-.1); e.y-=e.x*.28;
   float lid=.0115*watch*(1.-pow(min(abs(e.x)/.025,1.),2.));
   float open=smoothstep(-.0004,.0022,lid-abs(e.y))*step(.02,watch);
   vec2 iris=vec2(e.x*side,e.y)-aim*vec2(.011,.005); float r=length(iris);
-  float slit=smoothstep(.0032,.0012,abs(iris.x)+abs(iris.y)*.12);
-  vec3 lit=vec3(.2,.03,.09)+smoothstep(.0145,.002,r)*vec3(1.35,.42,.5)+smoothstep(.006,.0,abs(r-.0085))*vec3(.35,.1,.3);
+  float pupil=smoothstep(.0054,.0040,r);
+  vec3 lit=vec3(.09,.03,.2)+smoothstep(.0145,.002,r)*vec3(.72,.36,1.5)+smoothstep(.006,.0,abs(r-.0085))*vec3(.2,.1,.4);
   c*=1.-.6*watch*smoothstep(.085,.02,length(e*vec2(.8,1.2)));
-  c+=exp(-length(e)*48.)*watch*vec3(.3,.05,.16);
-  return mix(c, lit*(1.-slit), open);
+  c+=exp(-length(e)*48.)*watch*vec3(.16,.06,.34);
+  return mix(c, lit*(1.-pupil), open);
 }
 // Someone too tall, walking past
 float figure(vec2 q){
@@ -427,12 +530,9 @@ void main(){
   float d=abs(x)-W*taper*rag-into*into*1.6*max(aspect,1.);
   d+=max(0.,abs(p.y)-H)*(1.-into);
   d=max(d,-1.);
-  // Outside: the dark, and dust falling in
+  // Outside: the dark. The dust that falls in is the stars' (Active Starfield.js)
   float halo=exp(-max(d,0.)*mix(30.,5.5,grow)), near=exp(-max(d,0.)*26.);
   vec3 dark=texture2D(bg, p/max(1.,aspect)*.94+.5+aim*.01).rgb*(.55+halo*vec3(1.6,.9,2.6));
-  vec2 g=vec2(log(abs(x)+.06)*7.+time*.25*grow+side, p.y*22.); vec2 id=floor(g), f=fract(g)-.5; float r=h2(id);
-  float dust=smoothstep(.13,.0,length(f-(vec2(h2(id+7.),h2(id+3.))-.5)*.6))*step(.82,r)*(.4+.6*sin(time*2.*r+r*40.));
-  dark+=max(dust,0.)*mix(vec3(.45,.35,.5),vec3(.9,.6,1.),halo);
   float vein=abs(fbm(p*5.+vec2(side,time*.03))-.5);
   dark+=smoothstep(.022,.0,vein)*exp(-max(d,0.)*11.)*grow*vec3(.75,.3,1.3)*(1.+crack);
   dark+=halo*vec3(.2,.05,.42)*(.8+.25*beat)+near*vec3(.45,.18,.95);
@@ -647,11 +747,13 @@ void main(){
     const middle = list.scrollTop + list.clientHeight / 2;
     let nearest = null, best = Infinity;
     for (const row of rows) {
-      const away = (row.middle - middle) / row.height;
+      // (Headings have shorter rows, but turn at the same pace)
+      const pace = Math.max(row.height, view.height * .2);
+      const away = (row.middle - middle) / pace;
       const far = Math.abs(away);
       if (far < best) { best = far; nearest = row; }
       if (far > 5) { row.element.style.opacity = 0; continue; }
-      row.element.style.transform = `translateY(${-away * far * row.height * .11}px) rotateX(${clamp(-away * 24, -70, 70)}deg) scale(${clamp(1.08 - far * .3, .2, 1.08)})`;
+      row.element.style.transform = `translateY(${-away * far * pace * .11}px) rotateX(${clamp(-away * 24, -70, 70)}deg) scale(${clamp(1.08 - far * .3, .2, 1.08)})`;
       row.element.style.opacity = clamp(1.12 - far * .36);
     }
     return nearest;
@@ -670,7 +772,9 @@ void main(){
     const grow = ease(clamp((y - .15) / 1.15));
     const n = isHome ? currentStop() : 0;
     const isNarrow = view.width < 700;
-    const middleOne = isHome ? stops[n] : placeRows();
+    glideToRest(ms);
+    // (On a page to read, the picture behind it is the page's own: main data-art)
+    const middleOne = isHome ? stops[n] : list ? placeRows() : { art: cellFor(main.dataset.art) };
     if (isHome) placeStops(y, stopAt);
 
     const isSealed = isHome && (!stops[n].link || stops[n].seal);
@@ -699,7 +803,9 @@ void main(){
       sound.volume.gain.setTargetAtTime(sound.isOn ? .03 + .1 * grow : 0, moment, .3);
       sound.low.frequency.setTargetAtTime(110 + 200 * grow + 260 * now.into + beat * 60, moment, .08);
     }
-    if (at) draw({ ms, passed, time, grow, stopAt, beat });
+    const near = (number) => Math.round(number * 1000) / 1000;
+    window.STARFIELD?.sendRift?.({ mid: near(now.shift), half: near(halfWidth() * grow * now.thin), tall: near(.012 + .478 * grow), into: near(now.into) });
+    if (at && !window.Room?.isCovering()) draw({ ms, passed, time, grow, stopAt, beat });
   }
 
   function draw({ ms, passed, time, grow, stopAt, beat }) {
@@ -743,7 +849,8 @@ void main(){
   // A page opened by itself starts on its own side of the rift
   now.into = isHome ? 0 : 1;
   setUp();
-  goTo(history.state?.spot || 0);
+  goTo(history.state?.spot ?? firstSpot());
+  comeToRest();
   readAhead();
   requestAnimationFrame(frame);
   startDrawing().catch(cannotDraw);

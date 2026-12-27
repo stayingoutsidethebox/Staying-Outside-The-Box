@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" class="noJs">
+<html lang="en" class="noJs" data-rift="page">
   <head>
     <link rel="preload" as="image" href="/Resources/Background.webp">
     <script src="/Javascript/Boot.js"></script>
     <noscript>
-      <link rel="stylesheet" href="/stylesheet.css">
+      <link rel="stylesheet" href="/rift.css">
     </noscript>
     <title>Iris - Character Info</title>
     <meta name="description" content="The audio book set “I Can't Stop Dying” is a psychological horror series with in-depth voice acting and cinematic sound design, with weeks of work carefully crafted into each and every episode.">
@@ -31,22 +31,15 @@
   </head>
   <body>
     <canvas id="constellations"></canvas>
-    <div id="transitionContainer">
-    <header>
-      <h1 class="iris">Iris</h1>
-      <h2>Character Info</h2>
-      <hr>
-      <nav class="navButtons">
-        <a  href="./index.html">
-          <img src="/Resources/Back.png" alt="Back">
-        </a>
-        <a  href="/">
-          <img src="/Resources/Home.png" alt="Home">
-        </a>
+    <main class="page">
+      <header>
+        <h1 class="iris" tabindex="-1">Iris</h1>
+        <p>Character Info</p>
+      </header>
+      <nav class="tools" aria-label="Back">
+        <a class="tool up" href="/Menu/Continuity/Characters/">Back</a>
+        <a class="tool" href="/">Home</a>
       </nav>
-      <hr>
-    </header>
-    <main>
       <p><strong>Significance:</strong> Sage & Roman's mother</p>
       <p><strong>Voice:</strong> (Redacted)</p>
       <p><strong>Skin:</strong> Caramel</p>
@@ -57,15 +50,11 @@
       <p><strong>Hair Length:</strong> <span class="premium">(Premium)</span></p>
       <p><strong>(Redacted):</strong> (Redacted)</p>
       <p><strong>(Redacted):</strong> (Redacted)</p>
-    </main>
-    <noscript>
       <footer>
-        <hr>
         <p>I Can’t Stop Dying™ and The I Collection™ are trademarks of Staying Outside The Box™ LLC</p>
         <p>Contact: <a href="mailto:admin@stayingoutsidethebox.com">Admin@&#8203;StayingOutsideTheBox&#8203;.com</a></p>
-        <a href="/privacy and terms.html">Privacy Policy &amp; Terms of Use</a>
+        <p><a href="/privacy and terms.html">Privacy Policy &amp; Terms of Use</a></p>
       </footer>
-    </noscript>
-    </div>
+    </main>
   </body>
 </html>

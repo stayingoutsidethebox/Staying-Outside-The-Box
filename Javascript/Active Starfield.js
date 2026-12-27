@@ -284,6 +284,101 @@ function loadStarSprite(URL) {
     });
 }
 
+/* GROUP: The two looks */
+// "dust": small pale flecks that glow violet near the rift, fall toward it, and never cross it. No lines.
+// "web": the red star image with lines between, for the 404 page and its controls.
+S.look = "dust";
+
+// The rift, as Rift.js draws it: { mid, half, tall, into }, in screen heights from the middle of the screen.
+// "into" is how far through it we are (1 on every page but the homepage). null until it's sent.
+S.rift = null;
+
+// A soft round speck, drawn once for each color
+function drawSpeck(COLOR) {
+  const SIDE = 32;
+  const SPECK = typeof OffscreenCanvas === "function"
+    ? new OffscreenCanvas(SIDE, SIDE)
+    : Object.assign(self.document.createElement("canvas"), { width: SIDE, height: SIDE });
+  const PEN = SPECK.getContext("2d");
+  const GLOW = PEN.createRadialGradient(SIDE / 2, SIDE / 2, 0, SIDE / 2, SIDE / 2, SIDE / 2);
+  GLOW.addColorStop(0, `rgba(${COLOR}, 1)`);
+  GLOW.addColorStop(0.5, `rgba(${COLOR}, 0.5)`);
+  GLOW.addColorStop(1, `rgba(${COLOR}, 0)`);
+  PEN.fillStyle = GLOW;
+  PEN.fillRect(0, 0, SIDE, SIDE);
+  return SPECK;
+}
+let SPECKS = null; // { far, near }
+
+// How far outside the rift's edge a star is, in screen heights (below 0 inside it)
+function outsideRift(STAR) {
+  const RIFT = S.rift;
+  if (!RIFT) return 1;
+  const ACROSS = Math.abs((STAR.x - S.canvasWidth / 2) / S.canvasHeight - RIFT.mid);
+  const DOWN = Math.abs(STAR.y / S.canvasHeight - 0.5);
+  if (DOWN >= RIFT.tall) return Math.hypot(ACROSS, DOWN - RIFT.tall);
+  const TAPER = Math.pow(1 - Math.pow(DOWN / RIFT.tall, 2), 0.85);
+  return ACROSS - RIFT.half * TAPER;
+}
+
+// Dust falls slowly toward an open rift. What reaches it is gone, and starts again far out
+function pullDust(DT_MS) {
+  const RIFT = S.rift;
+  if (S.look !== "dust" || !RIFT || RIFT.into > 0.5 || RIFT.tall < 0.1) return;
+  const MIDDLE = S.canvasWidth / 2 + RIFT.mid * S.canvasHeight;
+  for (const STAR of S.starList) {
+    const AWAY = outsideRift(STAR);
+    if (AWAY < 0) {
+      const SIDE = Math.random() < 0.5 ? -1 : 1;
+      STAR.x = SIDE < 0 ? Math.random() * S.canvasWidth * 0.25 : S.canvasWidth * (1 - Math.random() * 0.25);
+      STAR.y = Math.random() * S.canvasHeight;
+      STAR.momentumX = STAR.momentumY = 0;
+      STAR.opacity = 0.005;
+      continue;
+    }
+    const SPEED = 3 + 16 * Math.exp(-AWAY * 4);                            // Pixels a second, faster up close
+    STAR.x += Math.sign(MIDDLE - STAR.x) * SPEED * DT_MS / 1000;
+  }
+}
+
+function drawDust(CONTEXT) {
+  if (!SPECKS) SPECKS = { far: drawSpeck("186, 148, 206"), near: drawSpeck("240, 184, 255") };
+  const INTO = S.rift ? S.rift.into : 1;
+  const TALLEST = Math.max(5, S.canvasHeight * 0.0105);                    // The same share of any screen
+  for (const STAR of S.starList) {
+    const AWAY = outsideRift(STAR);
+    // Gone before it touches the edge. Inside the rift there's no edge, so there it's only fainter
+    const CLEAR = Math.max(0, Math.min(1, (AWAY - 0.012) / 0.05));
+    const SEEN = CLEAR * (1 - INTO) + 0.6 * INTO;
+    const SHINE = Math.min(1, STAR.opacity) * SEEN;
+    if (SHINE < 0.01) continue;
+    const GLOW = Math.min(1, Math.exp(-Math.max(AWAY, 0) * 5.5) * (1 - INTO) + STAR.whiteValue * 0.6);
+    const HIGH = TALLEST * (0.55 + 0.45 * Math.min(1, STAR.size / 10));
+    const WIDE = HIGH * (1 + Math.min(1.3, Math.max(AWAY, 0) * 1.9) * (1 - INTO));       // Drawn out sideways, farther from the rift
+    const LEFT = STAR.x - WIDE / 2;
+    const TOP = STAR.y - HIGH / 2;
+    if (GLOW < 0.98) {
+      CONTEXT.globalAlpha = SHINE * 0.75 * (1 - GLOW);
+      CONTEXT.drawImage(SPECKS.far, LEFT, TOP, WIDE, HIGH);
+    }
+    if (GLOW > 0.02) {
+      CONTEXT.globalAlpha = SHINE * 0.95 * GLOW;
+      CONTEXT.drawImage(SPECKS.near, LEFT, TOP, WIDE, HIGH);
+    }
+  }
+  // A tap leaves a faint ripple
+  const POKE = Math.min(1, Math.max(0, S.pokeImpulseTimer / 200));
+  if (POKE > 0.01) {
+    CONTEXT.globalAlpha = POKE * 0.16;
+    CONTEXT.strokeStyle = "rgb(200, 160, 255)";
+    CONTEXT.lineWidth = 1 + POKE * 2;
+    CONTEXT.beginPath();
+    CONTEXT.arc(S.pointerClientX, S.pointerClientY, Math.max(0, S.screenScaleUp * 100 - 40) * (1 - POKE), 0, Math.PI * 2);
+    CONTEXT.stroke();
+  }
+  CONTEXT.globalAlpha = 1;
+}
+
 /* GROUP: Link throttle state */
 // Count frames so we can rebuild link geometry every N frames.
 let LINK_FRAME = 0;
@@ -995,6 +1090,11 @@ S.renderStarsAndLinks = function renderStarsAndLinks() {                  // Ins
     KEYBOARD.paddlesTimer -= 0.1;                                  // Decrease paddles visibility timer
   }
 
+  if (S.look === "dust") {
+    drawDust(CONTEXT);
+    return;
+  }
+
   /* GROUP: Links */
   CONTEXT.lineWidth = 1;                                                  // Link stroke width
 
@@ -1363,7 +1463,7 @@ S.createNewStars = function createNewStars() {
 /* GROUP: Resize canvas + recompute scaling */
 // Resize canvas, recompute scaling, and rescale stars to match new viewport.
 // Width/height come from Setup (the worker has no window.innerWidth).
-S.resizeStarfieldCanvas = function resizeStarfieldCanvas(WIDTH, HEIGHT) {
+S.resizeStarfieldCanvas = function resizeStarfieldCanvas(WIDTH, HEIGHT, RATIO) {
 
   // Bail if canvas isn't active so we don't work with null refs.
   if (!S.isCanvasReady) return;
@@ -1379,8 +1479,12 @@ S.resizeStarfieldCanvas = function resizeStarfieldCanvas(WIDTH, HEIGHT) {
 
   /* GROUP: Resize canvas backing store */
   // On an OffscreenCanvas this also resizes the on-page <canvas> it came from.
-  S.constellationCanvas.width = S.canvasWidth;
-  S.constellationCanvas.height = S.canvasHeight;
+  // It's drawn with as many pixels as the screen really has, or small stars look blocky on a sharp one.
+  // Everything else goes on counting in page pixels.
+  const SHARP = RATIO || 1;
+  S.constellationCanvas.width = Math.round(S.canvasWidth * SHARP);
+  S.constellationCanvas.height = Math.round(S.canvasHeight * SHARP);
+  S.drawingContext.setTransform(SHARP, 0, 0, SHARP, 0, 0);
 
   /* GROUP: Recompute scaling helpers */
   S.screenPerimeter = S.canvasWidth + S.canvasHeight;
@@ -1388,7 +1492,7 @@ S.resizeStarfieldCanvas = function resizeStarfieldCanvas(WIDTH, HEIGHT) {
   S.screenScaleDown = Math.pow(1200 / S.screenPerimeter, 0.35);
 
   /* GROUP: Recompute caps */
-  S.starCountLimit = Math.min(400, S.screenScaleUp * 80);
+  S.starCountLimit = Math.min(400, S.screenScaleUp * (S.look === "dust" ? 100 : 80));
   S.maxLinkDistance = S.screenScaleUp ** 6.5 * 275;
   S.goalLinkDistance = S.maxLinkDistance;
 
@@ -1540,7 +1644,10 @@ function runAnimationLoop() {
     return;
   }
 
+  const FRAME_MS = Math.min(50, S.getNowMs() - (S.lastDustMs || S.getNowMs()));
+  S.lastDustMs = S.getNowMs();
   S.updateStarPhysics();
+  pullDust(FRAME_MS);
   const CARRIED = carryStars(S.getNowMs());
   S.renderStarsAndLinks();
   if (CARRIED) CARRIED.forEach(ONE => { ONE.STAR.x = ONE.x; ONE.STAR.y = ONE.y; });
@@ -1615,15 +1722,20 @@ function handleMainMessage(MESSAGE) {
       Object.assign(S.interactionSettings, MESSAGE.settings);
       S.wantsDebug = !!MESSAGE.wantsDebug;
       S.pendingSave = MESSAGE.saved || null;
-      loadStarSprite(MESSAGE.starImage);
+      S.look = MESSAGE.look || "dust";
+      if (S.look === "web") loadStarSprite(MESSAGE.starImage);
 
-      S.resizeStarfieldCanvas(width, height);
+      S.resizeStarfieldCanvas(width, height, MESSAGE.ratio);
       startEngineIfReady();
       break;
 
     case "RESIZE":
-      S.resizeStarfieldCanvas(width, height);
+      S.resizeStarfieldCanvas(width, height, MESSAGE.ratio);
       startEngineIfReady();
+      break;
+
+    case "RIFT":
+      S.rift = MESSAGE.rift;
       break;
 
     case "POINTER_DOWN":

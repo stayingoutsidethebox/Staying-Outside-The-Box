@@ -80,13 +80,13 @@ S.debugReadouts = {
 // until then input is dropped (there are no stars to affect yet).
 S.sendToEngine = function sendToEngine() {};
 
-// Pause or resume the simulation (Layout.js calls this on page hide/transition).
+// Pause or resume the simulation (Rift.js calls this when the page is hidden).
 S.setFrozen = function setFrozen(IS_FROZEN) {
   S.isFrozen = !!IS_FROZEN;
   S.sendToEngine({ type: "FREEZE", frozen: S.isFrozen });
 };
 
-// The page is leaving for another (Layout.js): the stars keep moving until it's gone, and a fresh copy of them is kept
+// The page is leaving for another (Rift.js): the stars keep moving until it's gone, and a fresh copy of them is kept
 // now (it says when it was taken, so the next page moves them on by the time since: the engine's catch-up). pagehide
 // still keeps the very latest, as always.
 S.savingForNextPage = false;
@@ -584,7 +584,7 @@ S.startEngine = function startEngine() {
   // Bail if this page has no canvas.
   if (!S.isCanvasReady) return;
 
-  // A device that asks for less motion has no starfield (stylesheet.css hides the canvas), so don't animate what nobody
+  // A device that asks for less motion has no starfield (rift.css hides the canvas), so don't animate what nobody
   // sees.
   if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
@@ -597,6 +597,8 @@ S.startEngine = function startEngine() {
     type: "INIT",
     ...measureCanvas(),
     settings: { ...S.interactionSettings },
+    // Dust everywhere, except on the 404 page, whose controls are for the web of red stars
+    look: document.documentElement.dataset.page === "notfound" ? "web" : "dust",
     saved: SAVED,
     wantsDebug: Object.values(S.debugReadouts).some(Boolean),
     starImage: S.getVersionedUrl("/Resources/Star.webp")
@@ -679,7 +681,7 @@ S.canvasBox = function canvasBox() {
 let DRAWN_SIZE = { width: 0, height: 0 };
 function measureCanvas() {
   const BOX = S.canvasBox();
-  DRAWN_SIZE = { width: Math.round(BOX.width), height: Math.round(BOX.height) };
+  DRAWN_SIZE = { width: Math.round(BOX.width), height: Math.round(BOX.height), ratio: Math.min(window.devicePixelRatio || 1, 2) };
   return DRAWN_SIZE;
 }
 
@@ -697,6 +699,15 @@ S.sendRing = function sendRing(X, Y, IS_INWARD) {
   const ACROSS = DRAWN_SIZE.width > 0 && BOX.width > 0 ? DRAWN_SIZE.width / BOX.width : 1;
   const DOWN = DRAWN_SIZE.height > 0 && BOX.height > 0 ? DRAWN_SIZE.height / BOX.height : 1;
   S.sendToEngine({ type: "RING", x: (X - BOX.left) * ACROSS, y: (Y - BOX.top) * DOWN, inward: !!IS_INWARD });
+};
+
+// Where the rift is on the screen (Rift.js), so the dust keeps out of it. Sent only when it has moved
+let LAST_RIFT = "";
+S.sendRift = function sendRift(RIFT) {
+  const NOW = JSON.stringify(RIFT);
+  if (NOW === LAST_RIFT) return;
+  LAST_RIFT = NOW;
+  S.sendToEngine({ type: "RIFT", rift: RIFT });
 };
 
 /* GROUP: Event listeners */
@@ -740,7 +751,7 @@ window.addEventListener(
 function followCanvasSize() {
   const BEFORE = DRAWN_SIZE;
   const NOW = measureCanvas();
-  if (NOW.width === BEFORE.width && NOW.height === BEFORE.height) return;
+  if (NOW.width === BEFORE.width && NOW.height === BEFORE.height && NOW.ratio === BEFORE.ratio) return;
   S.sendToEngine({ type: "RESIZE", ...NOW });
 }
 window.addEventListener("resize", followCanvasSize);

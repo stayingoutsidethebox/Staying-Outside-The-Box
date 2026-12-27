@@ -4,7 +4,7 @@
   /* ===============================
    * 0) SITE VERSION (bump per deploy)
    * =============================== */
-  const SITE_VERSION = "12.27.2026.A";
+  const SITE_VERSION = "12.27.2026.B";
   window.SITE_VERSION = SITE_VERSION;
 
   /* ===============================
@@ -42,10 +42,8 @@
   /* ===============================
    *  1) PAGE DETECTION
    * =============================== */
-  // The rift pages (the homepage and the menu pages) say so on their <html>, and so does the 404 page:
-  // its own address is whatever was typed, so the address can't tell.
+  // The 404 page says so on its <html>. Its own address is whatever was typed, so the address can't tell.
   const html = document.documentElement;
-  const IS_RIFT = !!html.dataset.rift;
   const IS_NOT_FOUND = html.dataset.page === "notfound";
 
   /* ===============================
@@ -66,12 +64,11 @@
    *  3) CSS mode flip
    * =============================== */
   html.classList.remove("noJs");
-  if (!IS_RIFT) html.classList.add("otherJs");
 
   /* ===============================
    *  4) Inject versioned CSS
    * =============================== */
-  document.write(`<link id="pageStyles" rel="stylesheet" href="${v(IS_RIFT ? "/rift.css" : "/stylesheet.css")}">`);
+  document.write(`<link id="pageStyles" rel="stylesheet" href="${v("/rift.css")}">`);
 
   /* ===============================
    *  5) Append page scripts at END
@@ -79,11 +76,11 @@
   // Starfield Setup starts Active Starfield itself, away from the page
   const PAGE_SCRIPTS = [
     "/Javascript/Starfield Setup.js",
-    IS_RIFT ? "/Javascript/Rift.js" : "/Javascript/Layout.js",
+    "/Javascript/Room.js",
+    "/Javascript/Rift.js",
     "/Javascript/Keyboard Starfield.js"
   ];
   if (IS_NOT_FOUND) PAGE_SCRIPTS.push("/Javascript/Debug.js", "/Javascript/Death.js");
-  if (html.dataset.page === "chapter") PAGE_SCRIPTS.push("/Javascript/Room.js");
 
   function appendScript(src){
     const s = document.createElement("script");
@@ -129,13 +126,6 @@
   }
   
   onDOMReady(() => {
-    // The rift pages scroll on their own. The rest hold still until they've slid in (Layout.js)
-    const CONTAINER = document.getElementById("transitionContainer");
-    if (CONTAINER) {
-      html.style.overflowY = "hidden";
-      document.body.style.overflowY = "hidden";
-      CONTAINER.style.overflowY = "visible";
-    }
     loadPageScripts();
     addVersionBadge();
   });

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="noJs" data-page="notfound">
+<html lang="en" class="noJs" data-rift="page" data-page="notfound">
   <head>
     <!-- Preload background to reduce flicker when navigating between pages -->
     <link rel="preload" as="image" href="/Resources/Background.webp">
@@ -7,7 +7,7 @@
     <script src="/Javascript/Boot.js"></script>
     <!-- No JS fallback -->
     <noscript>
-      <link rel="stylesheet" href="/stylesheet.css">
+      <link rel="stylesheet" href="/rift.css">
     </noscript>
     
     <title>404 Page Not Found</title>
@@ -37,37 +37,24 @@
 
   <body>
     <canvas id="constellations"></canvas>
-
-    <div id="transitionContainer">
+    <main class="page">
       <header>
-        <h1>404 Page Not Found</h1>
-        <h2>Link Doesn't Exist</h2>
+        <h1 tabindex="-1">404 Page Not Found</h1>
+        <p>Link Doesn't Exist</p>
         <noscript><p>You died.</p></noscript>
-        <hr>
-
-        <nav class="navButtons">
-          <a href="/">
-            <img src="/Resources/Home.png" alt="Home">
-          </a>
-        </nav>
-
-        <hr>
       </header>
-<footer>
-    <p>I Can’t Stop Dying™ and The I Collection™ are trademarks of Staying Outside The Box™ LLC</p>
-    <p>
-      Contact: 
-      <a href="mailto:admin@stayingoutsidethebox.com">
-        Admin@&#8203;StayingOutsideTheBox&#8203;.com
-      </a>
-    </p>
-<a href="/privacy and terms.html">
-      Privacy Policy &amp; Terms of Use
-    </a>
-    <div id="debugBox">
-                  <!-- Star controller -->
-          <input type="text" id="controller" placeholder="Controller">
-            <hr>
+      <nav class="tools" aria-label="Back">
+        <a class="tool up" href="/">Home</a>
+      </nav>
+      <footer>
+        <p>I Can’t Stop Dying™ and The I Collection™ are trademarks of Staying Outside The Box™ LLC</p>
+        <p>Contact: <a href="mailto:admin@stayingoutsidethebox.com">Admin@&#8203;StayingOutsideTheBox&#8203;.com</a></p>
+        <p><a href="/privacy and terms.html">Privacy Policy &amp; Terms of Use</a></p>
+      </footer>
+      <div id="debugBox">
+        <!-- Star controller -->
+        <input type="text" id="controller" placeholder="Controller">
+        <hr>
         <!-- Debug readouts (populated by JS elsewhere) -->
         <label>Misc: <span id="dbgMisc">NAN</span></label>
         <label>User Speed: <span id="dbgSpeed">0.000</span></label>
@@ -76,10 +63,10 @@
         <hr>
         <div class="gravityGrid">
           <!-- =========================
-               ATTRACT CONTROLS
+          ATTRACT CONTROLS
           ========================= -->
           <section>
-            <h3>Attract</h3>
+            <h2>Attract</h2>
             <!-- ATTRACT STRENGTH -->
             <div class="controlBlock">
               <label>Strength</label>
@@ -123,10 +110,10 @@
           </section>
 
           <!-- =========================
-               REPEL CONTROLS
+          REPEL CONTROLS
           ========================= -->
           <section>
-            <h3>Repel</h3>
+            <h2>Repel</h2>
             <!-- REPEL STRENGTH -->
             <div class="controlBlock">
               <label>Strength</label>
@@ -169,8 +156,7 @@
             </div>
           </section>
         </div>
-        </div>
-      </footer>
-    </div>
+      </div>
+    </main>
   </body>
 </html>
