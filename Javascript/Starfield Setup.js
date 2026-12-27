@@ -369,6 +369,10 @@ S.enableHoldToRepeat = function enableHoldToRepeat(BUTTON, ON_STEP) {
 
   // Stop hold-repeat on touch cancel.
   BUTTON.addEventListener("touchcancel", STOP_HOLD);
+
+  /* GROUP: Keyboard */
+  // Enter and Space send a click with no mouse behind it (detail 0). A mouse's own click was already counted above.
+  BUTTON.addEventListener("click", (EVENT) => { if (EVENT.detail === 0) ON_STEP(); });
 };
 
 /* GROUP: Slider + number binding */

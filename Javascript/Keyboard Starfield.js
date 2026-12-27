@@ -51,6 +51,9 @@ window.addEventListener("keydown", (EVENT) => {
   // Prevents accidental impulses while typing.
   if (EVENT.isComposing) return;
 
+  // Copying (Ctrl+C) or reloading (Ctrl+R) isn't playing with the stars.
+  if (EVENT.ctrlKey || EVENT.metaKey || EVENT.altKey) return;
+
   // Normalize key to lowercase and dispatch if mapped. (Autofill sends key events with no key at all, so
   // those, and keys that aren't in the table, do nothing.)
   const KEY = typeof EVENT.key === "string" ? EVENT.key.toLowerCase() : "";

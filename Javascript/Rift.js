@@ -52,6 +52,9 @@
   // Every value that glides instead of jumping. "into" is how far through the rift we are
   const now = { into: 0, shift: 0, thin: 1, pic: 0, x: 0, y: 0, watch: 0, crack: 0 };
   let inCell = -1;      // The picture behind the wheel (its number on the sheet), -1 for none
+
+  // A path in plain letters. One that can't be read (/%E0) stays as it is
+  const plain = (path) => { try { return decodeURI(path); } catch { return path; } };
   /* #endregion 1) SETUP */
 
 
@@ -119,7 +122,17 @@
       row.middle = row.item.offsetTop + row.height / 2;
     }
   }
-  addEventListener("resize", measure);
+  // Turning a phone or resizing the window changes how tall everything is, so what was in the middle is put back there
+  let middleRow = null;       // Wheel: the row in the middle, kept every frame
+  let middleStop = 0;         // Home: how far down it is, in screens, kept every frame
+  addEventListener("resize", () => {
+    const screens = middleStop, wasTall = screenHeight, row = rows.includes(middleRow) ? middleRow : null, wasAt = row?.middle;
+    measure();
+    if (isHome && screenHeight !== wasTall) goTo(screens * screenHeight);
+    else if (row && row.middle !== wasAt) goTo(row.middle - list.clientHeight / 2);
+    else return;
+    comeToRest();
+  });
   document.fonts?.ready.then(() => {
     const wasFirst = list && Math.abs(list.scrollTop - firstSpot()) < 2;
     measure();
@@ -140,7 +153,10 @@
   const spots = new Map();   // Where each page was scrolled to, by address
   let turn = 0;              // The newest trip, so a slow one can't land on top of it
   let isLeaving = false;     // Going to a page that isn't a rift page
-  let here = decodeURI(location.pathname);
+  const SLOW_MS = 2500;      // Longer than this and the browser opens the page itself, so it shows that it's loading
+  const STALE_MS = 6 * 3600000; // A tab open this long may be older than the site: its next link loads everything afresh
+  const openedAt = Date.now();
+  let here = plain(location.pathname);
 
   const scrollSpot = () => (list ? list.scrollTop : scrollY);
   const goTo = (spot) => { if (list) list.scrollTop = spot; else scrollTo(0, spot); };
@@ -175,17 +191,19 @@
     const next = new URL(address, location.href);
     if (isLeaving) return;
     // The 404 page's own scripts stay with it
-    if (!isPage(next.pathname) || ROOT.dataset.page === "notfound") return leaveFor(next.href);
-    if (decodeURI(next.pathname) === here && !isBack) return;
+    if (!isPage(next.pathname) || ROOT.dataset.page === "notfound" || Date.now() - openedAt > STALE_MS) return leaveFor(next.href);
+    if (plain(next.pathname) === here && !isBack) return;
 
     const mine = ++turn;
     let page;
-    try { page = await readPage(next.pathname); } catch { return leaveFor(next.href); }
+    try {
+      page = await Promise.race([readPage(next.pathname), new Promise((done, tooSlow) => setTimeout(tooSlow, SLOW_MS))]);
+    } catch { if (mine === turn) leaveFor(next.href); return; }
     if (mine !== turn) return;
 
     spots.set(here, scrollSpot());
     const from = here;
-    here = decodeURI(next.pathname);
+    here = plain(next.pathname);
     if (!isBack) {
       history.replaceState({ ...history.state, spot: spots.get(from) }, "");
       history.pushState({ hasBack: true }, "", next.pathname);
@@ -220,13 +238,13 @@
     // Coming back lands where it was left, or on the stop the page belongs to
     let spot = isReturning ? spots.get(here) : undefined;
     if (isHome && !(spot > screenHeight)) {
-      const stop = stops.findIndex(({ link }) => link && from.startsWith(decodeURI(link.pathname)));
+      const stop = stops.findIndex(({ link }) => link && from.startsWith(plain(link.pathname)));
       spot = stop < 0 ? spot : (APPROACH + stop) * screenHeight;
     }
     goTo(spot ?? firstSpot());
     comeToRest();
 
-    const cameFrom = isReturning && [...main.querySelectorAll("a[href]")].find((link) => from.startsWith(decodeURI(link.pathname)) && link.origin === location.origin && !link.matches(".tool") && decodeURI(link.pathname) !== "/");
+    const cameFrom = isReturning && [...main.querySelectorAll("a[href]")].find((link) => from.startsWith(plain(link.pathname)) && link.origin === location.origin && !link.matches(".tool") && link.pathname !== "/");
     (cameFrom || main.querySelector("h1[tabindex]"))?.focus({ preventScroll: true });
 
     // The stars are pulled toward the rift on the way in, and pushed away on the way out
@@ -252,7 +270,10 @@
     stars?.setFrozen?.(isResting);
     if (isResting) stars?.saveStarfieldToStorage?.();
   }
-  document.addEventListener("visibilitychange", () => restStars(document.hidden));
+  document.addEventListener("visibilitychange", () => {
+    restStars(document.hidden);
+    if (sound?.isOn) sound.audio[document.hidden ? "suspend" : "resume"]();
+  });
   addEventListener("pagehide", () => {
     history.replaceState({ ...history.state, spot: scrollSpot() }, "");
     restStars(true);
@@ -336,7 +357,24 @@
   }
   addEventListener("keydown", (event) => {
     if (event.key === "Escape") main.querySelector(".up")?.click();
+    if (list) rollByKey(event);
   });
+
+  // On a wheel only the list scrolls, and the browser's own keys don't reach it, so they're handled here
+  const KEY_ROWS = { ArrowDown: 1, ArrowUp: -1, PageDown: 4, " ": 4, PageUp: -4, End: Infinity, Home: -Infinity };
+  function rollByKey(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey || !(event.key in KEY_ROWS)) return;
+    if (event.key === " " && event.target.closest?.("button")) return;
+    event.preventDefault();
+    const spots = restingSpots();
+    // Counted from where it's going, so a held key keeps rolling
+    const spot = goingTo ?? list.scrollTop;
+    const nearest = spots.reduce((best, one, i) => (Math.abs(one - spot) < Math.abs(spots[best] - spot) ? i : best), 0);
+    const step = event.key === " " && event.shiftKey ? -4 : KEY_ROWS[event.key];
+    const to = clamp(spots[clamp(nearest + step, 0, spots.length - 1)], 0, list.scrollHeight - list.clientHeight);
+    if (STILL.matches) goTo(to);
+    else glide = { from: list.scrollTop, to, start: performance.now(), lasts: 320 };
+  }
 
   // Once scrolling stops, the page glides on to the next stop (or row) in the direction it was going. The browser's
   // own snapping isn't used: it pulls back every small turn of a mouse wheel, until the page can't be scrolled at all.
@@ -369,7 +407,10 @@
     scrolledAt = performance.now();
     stillFrames = 0;
   }
-  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(sign, letGo, { passive: true, capture: true });
+  let goingTo = null;         // Where a key found the glide heading
+  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+    addEventListener(sign, () => { goingTo = glide?.to ?? null; letGo(); }, { passive: true, capture: true });
+  }
   addEventListener("touchstart", () => { isHeld = true; }, { passive: true });
   for (const sign of ["touchend", "touchcancel"]) addEventListener(sign, (event) => { isHeld = event.touches.length > 0; }, { passive: true });
 
@@ -385,14 +426,14 @@
     const spot = scrollSpot(), spots = restingSpots();
     const gap = isHome ? screenHeight : view.height * .2;
     // On the way in, and past the last one, it's left alone
-    if (!spots.length || spot < spots[0] - gap * .3 || spot > spots.at(-1) + gap * .12) { rest = spot; return; }
+    if (!spots.length || spot < spots[0] - gap * .3 || spot > spots[spots.length - 1] + gap * .12) { rest = spot; return; }
     const moved = spot - rest;
     // Hardly moved: left there, and small moves add up until they count. It's never pulled back
     if (Math.abs(moved) < gap * .03) return;
     const slack = gap * .1;   // Just past the next one still counts as there
     const to = moved > 0
-      ? spots.find((one) => one > rest + 1 && one >= spot - slack) ?? spots.at(-1)
-      : spots.findLast((one) => one < rest - 1 && one <= spot + slack) ?? spots[0];
+      ? spots.find((one) => one > rest + 1 && one >= spot - slack) ?? spots[spots.length - 1]
+      : spots.reverse().find((one) => one < rest - 1 && one <= spot + slack) ?? spots[spots.length - 1];
     if (Math.abs(to - spot) < 1) { rest = spot; return; }
     // A step back to one just passed happens once. Whatever comes next is counted from there
     if ((to - spot) * moved < 0) rest = to;
@@ -433,7 +474,7 @@
     soundButton.textContent = sound.isOn ? "Sound: on" : "Sound: off";
     soundButton.setAttribute("aria-pressed", sound.isOn);
   });
-  document.body.append(soundButton);
+  if (window.AudioContext || window.webkitAudioContext) document.body.append(soundButton);
   /* #endregion 5) SOUND */
 
 
@@ -719,6 +760,9 @@ void main(){
    * #region 9) EVERY FRAME
    *==================================================================*/
   let last = 0, slowness = 0, quality = 1;
+  let tries = [];             // How slow it was before each of the last three softer pictures
+  let slowSince = 0;          // When it was last quick enough, or made softer
+  let isHeldBack = false;     // The browser is what's slow, not the drawing
 
   function placeStops(y, stopAt) {
     title.style.opacity = clamp(1 - y * 1.6);
@@ -775,6 +819,8 @@ void main(){
     glideToRest(ms);
     // (On a page to read, the picture behind it is the page's own: main data-art)
     const middleOne = isHome ? stops[n] : list ? placeRows() : { art: cellFor(main.dataset.art) };
+    middleStop = y;
+    middleRow = middleOne;
     if (isHome) placeStops(y, stopAt);
 
     const isSealed = isHome && (!stops[n].link || stops[n].seal);
@@ -811,7 +857,14 @@ void main(){
   function draw({ ms, passed, time, grow, stopAt, beat }) {
     // A slow device gets a softer picture, not a slower page
     slowness = slowness * .95 + passed * .05;
-    if (slowness > .024 && quality > .3 && ms > 3000) { quality *= .85; slowness = .016; }
+    if (slowness < .024) slowSince = ms;
+    if (!isHeldBack && quality > .3 && ms > 3000 && ms - slowSince > 1000) {
+      // Three steps that changed nothing: it's held to a slow pace (a phone saving power), so it can be sharp again
+      isHeldBack = tries.length === 3 && slowness > tries[0] * .92;
+      quality = isHeldBack ? 1 : quality * .85;
+      tries = [...tries.slice(-2), slowness];
+      slowSince = ms;
+    }
     const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(3.7e6 / (view.width * view.height))) * quality;
     const width = Math.round(view.width * scale), height = Math.round(view.height * scale);
     if (canvas.width !== width || canvas.height !== height) {
@@ -854,4 +907,5 @@ void main(){
   readAhead();
   requestAnimationFrame(frame);
   startDrawing().catch(cannotDraw);
+  window.isRiftReady = true;  // (Boot.js looks for this)
 })();

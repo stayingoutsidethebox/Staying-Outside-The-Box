@@ -4,7 +4,7 @@
   /* ===============================
    * 0) SITE VERSION (bump per deploy)
    * =============================== */
-  const SITE_VERSION = "12.27.2026.B";
+  const SITE_VERSION = "12.27.2026.C";
   window.SITE_VERSION = SITE_VERSION;
 
   /* ===============================
@@ -86,6 +86,10 @@
     const s = document.createElement("script");
     s.src = v(src);
     s.async = false; // preserve order
+    // Without the rift, the page goes back to how it looks without scripts, or Home would have no menu
+    if (src === "/Javascript/Rift.js") {
+      s.onload = s.onerror = () => { if (!window.isRiftReady) html.classList.add("noJs"); };
+    }
     document.body.appendChild(s);
   }
 
