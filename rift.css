@@ -58,6 +58,8 @@ body {
 }
 
 a, button { color: inherit; font: inherit; }
+/* An empty link the host can add to a page. The Tab key would stop on it */
+a[href*="/cdn-cgi/content"] { display: none; }
 
 h1[tabindex] { outline: none; }
 a:focus-visible, button:focus-visible {
