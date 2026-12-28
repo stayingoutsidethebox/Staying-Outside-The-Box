@@ -4,7 +4,7 @@
   /* ===============================
    * 0) SITE VERSION (bump per deploy)
    * =============================== */
-  const SITE_VERSION = "12.27.2026.F";
+  const SITE_VERSION = "12.27.2026.G";
   window.SITE_VERSION = SITE_VERSION;
 
   /* ===============================

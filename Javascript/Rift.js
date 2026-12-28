@@ -80,7 +80,7 @@
   function setUp() {
     ROOT.classList.toggle("inside", kind === "wheel");
     ROOT.classList.toggle("reading", kind === "page");
-    stops = []; lines = []; rows = []; list = title = null;
+    stops = []; lines = []; rows = []; list = title = finger = null;
 
     if (isHome) {
       title = main.querySelector(".over header");
@@ -112,6 +112,11 @@
         button.setAttribute("aria-controls", button.dataset.toggle);
         button.setAttribute("aria-expanded", !document.getElementById(button.dataset.toggle)?.hidden);
       }
+    }
+    if (kind !== "page") {
+      // (Not passive, or the browser would scroll as well)
+      main.addEventListener("touchmove", dragPage, { passive: false });
+      main.addEventListener("touchend", liftFinger);
     }
     window.Room?.enter(main);
     measure();
@@ -398,6 +403,8 @@
   // softly at the end. Someone scrolling fast goes straight past them.
   // The browser's own scrolling is left alone while it moves, because setting it stops it dead. The pull is added to
   // what's seen instead ("lead"), and becomes the browser's own place once nothing has moved for a moment.
+  const REACH = .4;           // Home: the first stop starts pulling this far down, in screens. Above that, it stays put
+  const GENTLE = .35;         // How hard it pulls from there, as a part of its full strength
   const PULL = .7;            // How hard it pulls,
   const NEAR = .2;            // and how close it's strongest, both as parts of the way between two magnets
   const CLOSE = .03;          // This close to one counts as being there
@@ -408,12 +415,14 @@
   let seen = 0;               // The two together
   let rest = 0;               // The last magnet it came to rest on
   let isArriving = false;     // Close enough to that one to count, and still settling onto it
-  let caught = null;          // It landed there while the page was still coasting: { pace, soaked }
+  let caught = null;          // It landed there while the page was still coasting: { pace, soaked, faster }
   let heading = 0;            // Which way it's being scrolled: 1 down, -1 up
   let turnedBack = 0;         // How far it has gone the other way since
   let pace = 0;               // How fast it's being scrolled, in px a second
+  let pacedAt = 0;            // When that was last worked out
   let pull = 0;               // How fast the magnet is moving it
-  let sentTo = null;          // A key, or the Tab key, sent it to this spot
+  let sentTo = null;          // A key, the Tab key, or a flick sent it to this spot
+  let sentRate = 14;          // How quickly it closes in on it
   let movedAt = 0;            // When it was last scrolled, or touched
   let wheeledAt = 0;          // When a wheel (or a trackpad) last turned
   let stillFrames = 0;        // Frames drawn since then: on a slow device, one can take longer than the wait
@@ -428,14 +437,96 @@
   function goTo(spot) {
     setOwn(spot);
     own = seen = rest = clamp(ownSpot(), 0, furthest);
-    lead = pull = pace = heading = turnedBack = 0;
+    lead = pull = pace = heading = turnedBack = dragged = coast = 0;
     sentTo = caught = null;
     isArriving = false;
   }
   // Rolls there
-  function rollTo(spot) {
-    if (STILL.matches) goTo(spot);
-    else sentTo = clamp(spot, 0, furthest);
+  function rollTo(spot, rate = 14) {
+    if (STILL.matches) return goTo(spot);
+    sentTo = clamp(spot, 0, furthest);
+    sentRate = rate;
+    coast = 0;
+  }
+
+  // One finger's scrolling is done here instead of by the browser. The browser's coasting can't be stopped once it has
+  // started, and a fast flick coasted past every stop.
+  // On the homepage a fast flick goes one stop, however fast it is. Anything slower goes by its speed
+  const FLICK = 1.4;          // This fast is a fast flick, in screens a second
+  const FLICK_RATE = 6;       // How quickly a flick closes in on its stop
+  const DRAG = 2;             // How quickly coasting dies away. It goes its speed divided by this
+  const TAP = 5;              // A finger that has moved less than this, in px, may still be tapping
+  let finger = null;          // The finger on the page: { x, y, top, landedAt, trail, start, goal, hasStopped, isOurs }
+  let dragged = 0;            // How far it has moved the page since the last frame
+  let coast = 0;              // How fast the page is coasting since it was lifted, in px a second
+
+  addEventListener("touchstart", (event) => {
+    // Two fingers, or one on a page that's zoomed in, are the browser's
+    const isAlone = event.touches.length === 1 && !(window.visualViewport?.scale > 1.01);
+    const { clientX: x, clientY: y } = event.touches[0];
+    finger = !isAlone || kind === "page" || STILL.matches || !magnets.length || !furthest ? null : {
+      x, y, top: y,
+      landedAt: event.timeStamp,
+      trail: [{ y, ms: event.timeStamp }],
+      start: seen,
+      goal: sentTo ?? (isArriving ? rest : seen),
+      hasStopped: (sentTo !== null || coast !== 0) && Math.abs(pull + coast) > gapAt(seen) * .5,
+      isOurs: false
+    };
+    dragged = coast = 0;
+  }, { passive: true, capture: true });
+  addEventListener("touchcancel", () => { finger = null; }, { passive: true, capture: true });
+  for (const sign of ["wheel", "keydown"]) addEventListener(sign, () => { coast = 0; }, { passive: true, capture: true });
+
+  function dragPage(event) {
+    if (!finger) return;
+    const { clientX: x, clientY: y } = event.touches[0];
+    if (!finger.isOurs) {
+      const across = Math.abs(x - finger.x), along = finger.y - y;
+      if (across < TAP && Math.abs(along) < TAP) return;
+      // Sideways, and pulling down from the very top, stay the browser's: they go back a page, and reload it
+      if (!event.cancelable || across > Math.abs(along) || (isHome && seen < 1 && along < 0)) { finger = null; return; }
+      finger.isOurs = true;
+      finger.y -= clamp(along, -12, 12); // (What it took to be sure isn't jumped)
+    }
+    if (event.cancelable) event.preventDefault();
+    dragged += finger.y - y;
+    finger.y = y;
+    finger.trail.push({ y, ms: event.timeStamp });
+    if (finger.trail.length > 24) finger.trail.shift();
+  }
+
+  // How fast it was moving over its last tenth of a second, or 0 if it stopped before it was lifted
+  function fingerSpeed(trail, liftedAt) {
+    const end = trail[trail.length - 1];
+    if (liftedAt - end.ms > 60) return 0;
+    const first = Math.min(trail.findIndex((one) => end.ms - one.ms <= 100), trail.length - 2);
+    return first < 0 ? 0 : (trail[first].y - end.y) / Math.max(8, end.ms - trail[first].ms) * 1000;
+  }
+
+  function liftFinger(event) {
+    const lifted = finger;
+    finger = null;
+    if (!lifted || event.touches.length) return;
+    // One that dragged the page, or only stopped it from moving, wasn't tapping a link
+    if (event.cancelable && (lifted.isOurs || lifted.hasStopped)) event.preventDefault();
+    if (!lifted.isOurs) return;
+    const speed = fingerSpeed(lifted.trail, event.timeStamp);
+    const way = Math.sign(speed);
+    if (isHome && Math.abs(speed) > FLICK * screenHeight && Math.abs(lifted.top - lifted.y) > 24) {
+      // Counted from where it was already going, so quick flicks add up
+      const spot = seen + dragged;
+      const from = event.timeStamp - lifted.landedAt < 300 ? lifted.goal : lifted.start;
+      const places = [0, ...magnets, furthest];
+      const next = (way > 0 ? places : places.reverse()).find((one) => (one - spot) * way > 1 && (one - from) * way > 1);
+      if (next === undefined) return;
+      rollTo(next, FLICK_RATE);
+      pull = speed;
+    } else {
+      // On a menu, no further than about one screen
+      const most = isHome ? FLICK * screenHeight : listHeight * DRAG;
+      coast = clamp(speed, -most, most);
+    }
   }
 
   function noticeHand() {
@@ -451,7 +542,9 @@
     heading = Math.sign(sentTo - seen) || heading;
     sentTo = null;
   }
-  for (const sign of ["wheel", "touchstart", "pointerdown"]) addEventListener(sign, letGo, { passive: true, capture: true });
+  for (const sign of ["wheel", "touchstart"]) addEventListener(sign, letGo, { passive: true, capture: true });
+  // (A finger's pointerdown comes before its touchstart, which still needs to know where it was going)
+  addEventListener("pointerdown", (event) => { if (event.pointerType !== "touch") letGo(); }, { passive: true, capture: true });
   addEventListener("keydown", (event) => { if (isHome && event.key in KEY_ROWS) letGo(); }, { passive: true, capture: true }); // (There the browser scrolls)
   for (const sign of ["touchstart", "touchend", "touchcancel"]) addEventListener(sign, (event) => { isTouched = event.touches.length > 0; }, { passive: true, capture: true });
   addEventListener("pointerdown", (event) => { isPressed = event.pointerType === "mouse" && event.button === 0; }, { passive: true, capture: true });
@@ -466,8 +559,10 @@
   // The magnet it's being pulled to, or null. Always the next one the way it's going, never back the way it came:
   // pulling back every small turn of a mouse wheel would leave it stuck. Only one that's just been passed pulls back
   function nextMagnet(gap) {
-    // The way in, and the very end (the last words may be there), are left alone
-    if (seen < magnets[0] - gap * .3 || seen > furthest - 1) rest = seen;
+    // The way in is left alone at the top, and going back up. So is the very end (the last words may be there)
+    const isOnWayIn = seen < magnets[0] - gap * .3;
+    if (isOnWayIn && isHome && heading > 0 && seen > REACH * screenHeight) return magnets[0];
+    if (isOnWayIn || seen > furthest - 1) rest = seen;
     const moved = seen - rest;
     // Hardly moved: left there a moment, so small moves can add up until they count, and then centred again
     if (Math.abs(moved) < gap * CLOSE) return isArriving || performance.now() - movedAt > CENTRE_MS ? rest : null;
@@ -480,11 +575,14 @@
   // A flick coasts for a second or two. Once a magnet has caught it, the rest of that is soaked up, or it would be
   // carried off to the next one. Anything that speeds up again is someone scrolling, and gets through. So does half the
   // way to the next (or a little of it, while a wheel is still turning)
-  function isCoasting(ms, moved, gap) {
+  function isCoasting(ms, moved, gap, passed) {
     if (!caught) return false;
     caught.soaked += Math.abs(moved);
+    // (For a few frames, since one slow frame looks like speeding up too)
+    caught.faster = pace > caught.pace * 1.3 + 40 ? caught.faster + passed : 0;
     const most = gap * (ms - wheeledAt < 100 ? .1 : .5);
-    if (pace > caught.pace * 1.3 + 40 || caught.soaked > most || ms - movedAt > STILL_MS) caught = null;
+    const hasStopped = !moved && ms - movedAt > STILL_MS;
+    if (caught.faster > .06 + passed || caught.soaked > most || hasStopped) caught = null;
     return !!caught;
   }
 
@@ -494,8 +592,18 @@
     own = spot;
     if (STILL.matches || !magnets.length) { seen = rest = own; lead = 0; return; }
     const gap = gapAt(seen);
-    pace += (Math.min(Math.abs(moved) / Math.max(passed, .001), gap * 12) - pace) * (1 - Math.exp(-passed * 25));
-    if (isCoasting(ms, moved, gap)) {
+    const isByHand = coast !== 0 || !!finger?.isOurs;
+    const slowed = Math.exp(-passed * DRAG);
+    const byHand = dragged + coast * (1 - slowed) / DRAG;
+    dragged = 0;
+    coast = Math.abs(coast) < 10 ? 0 : coast * slowed;
+    moved += byHand;
+    lead += byHand;
+    // (By the clock: "passed" is never more than a tenth of a second, and a slow device takes longer over a frame)
+    const sincePaced = Math.max(1, ms - pacedAt) / 1000;
+    pacedAt = ms;
+    pace += (Math.min(Math.abs(moved) / sincePaced, gap * 12) - pace) * (1 - Math.exp(-passed * 25));
+    if (isCoasting(ms, moved, gap, passed)) {
       if (moved) movedAt = ms;
       lead -= moved;
       moved = 0;
@@ -508,41 +616,46 @@
       turnedBack = moved * heading < 0 ? turnedBack + Math.abs(moved) : 0;
       if (!heading || turnedBack > 2) { heading = Math.sign(moved); turnedBack = 0; }
     }
-    lead = clamp(own + lead, 0, furthest) - own;
-    seen = own + lead;
+    seen = clamp(own + lead, 0, furthest);
+    if (seen !== own + lead) coast = 0;
+    lead = seen - own;
 
     const isStill = ms - movedAt > STILL_MS && ++stillFrames >= 4 && !isTouched && !isPressed;
     const to = sentTo ?? (isTouched || isPressed ? null : nextMagnet(gap));
     let wanted = 0;
     if (to !== null) {
       const away = to - seen, far = Math.abs(away) / gap;
-      if (sentTo !== null) wanted = away * 14;
+      if (sentTo !== null) wanted = sentRate === FLICK_RATE ? clamp(away * sentRate, -gap * 4, gap * 4) : away * sentRate;
       else {
         wanted = Math.sign(away) * gap * PULL * far / (far * far + NEAR * NEAR) / (1 + (pace / gap) ** 2);
+        if (isHome && to === magnets[0] && away > 0) wanted *= GENTLE + (1 - GENTLE) * ease(clamp(1 - away / (to - REACH * screenHeight)));
         // One just passed is a brake while it's still being scrolled, and only pulls back after that
         if (away * heading < 0 && !isStill) wanted = clamp(wanted, -pace * .4, pace * .4);
       }
-    } else if (!isStill && (own === 0 || own === furthest)) wanted = -lead * 6; // (The browser is at its end, so what's seen goes there too)
+    } else if (!isStill && !isByHand && (own === 0 || own === furthest)) wanted = -lead * 6; // (The browser is at its end, so what's seen goes there too)
     // It gathers speed gently, and slows as fast as it has to
     pull += (wanted - pull) * (1 - Math.exp(-passed * (Math.abs(wanted) > Math.abs(pull) ? 9 : 60)));
 
+    const step = pull * passed;
+    const isReached = to !== null && (Math.abs(to - seen) < .5 || (step * (to - seen) > 0 && Math.abs(step) >= Math.abs(to - seen)));
+
     // Counted as there before it has quite settled, or small slow turns of a wheel would each be pulled back, and
-    // coasting would push it across and out the other side
-    if (to !== null && sentTo === null && !isArriving && pace < gap * .6 && Math.abs(to - seen) < gap * CLOSE) {
+    // coasting would push it across and out the other side. (A slow device can reach it in one step from further away)
+    if (to !== null && sentTo === null && !isArriving && pace < gap * .6 && (isReached || Math.abs(to - seen) < gap * CLOSE)) {
       rest = to;
       isArriving = true;
-      if (ms - movedAt < STILL_MS) caught = { pace, soaked: 0 };
+      if (!coast && ms - movedAt < STILL_MS) caught = { pace, soaked: 0, faster: 0 };
+      coast = 0;
     }
 
-    const step = pull * passed;
-    if (to !== null && (Math.abs(to - seen) < .5 || (step * (to - seen) > 0 && Math.abs(step) >= Math.abs(to - seen)))) {
+    if (isReached) {
       seen = rest = to;
       pull = 0;
       sentTo = null;
     } else seen = clamp(seen + step, 0, furthest);
     lead = seen - own;
 
-    if (lead && (isStill || sentTo !== null)) {
+    if (lead && (isStill || isByHand || sentTo !== null)) {
       setOwn(seen);
       own = clamp(ownSpot(), 0, furthest);
       lead = seen - own;
