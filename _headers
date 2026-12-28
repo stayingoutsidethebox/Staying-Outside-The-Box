@@ -1,3 +1,12 @@
 # Search engines only list the real address, never Cloudflare's own copies of the site
 https://:site.:account.workers.dev/*
   X-Robots-Tag: noindex
+
+# Pictures and the font are kept for an hour. For a day after that they're still used at once, while a newer one is
+# looked for. (Scripts and styles aren't here: their addresses have the site's version in them)
+/Resources/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/Favicons/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/*.woff2
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
