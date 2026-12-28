@@ -401,18 +401,21 @@
   const PULL = .7;            // How hard it pulls,
   const NEAR = .2;            // and how close it's strongest, both as parts of the way between two magnets
   const CLOSE = .03;          // This close to one counts as being there
+  const CENTRE_MS = 600;      // Left a little off a magnet for this long, it's centred
   const STILL_MS = 120;       // Nothing has scrolled for this long: the browser's own place can be set
   let own = 0;                // Where the browser's scrolling is
   let lead = 0;               // How far the magnets have pulled what's seen from there
   let seen = 0;               // The two together
   let rest = 0;               // The last magnet it came to rest on
   let isArriving = false;     // Close enough to that one to count, and still settling onto it
+  let caught = null;          // It landed there while the page was still coasting: { pace, soaked }
   let heading = 0;            // Which way it's being scrolled: 1 down, -1 up
   let turnedBack = 0;         // How far it has gone the other way since
   let pace = 0;               // How fast it's being scrolled, in px a second
   let pull = 0;               // How fast the magnet is moving it
   let sentTo = null;          // A key, or the Tab key, sent it to this spot
   let movedAt = 0;            // When it was last scrolled, or touched
+  let wheeledAt = 0;          // When a wheel (or a trackpad) last turned
   let stillFrames = 0;        // Frames drawn since then: on a slow device, one can take longer than the wait
   let isTouched = false;      // A finger is on it
   let isPressed = false;      // A mouse button is down on it. A link mustn't slide out from under a click
@@ -426,7 +429,7 @@
     setOwn(spot);
     own = seen = rest = clamp(ownSpot(), 0, furthest);
     lead = pull = pace = heading = turnedBack = 0;
-    sentTo = null;
+    sentTo = caught = null;
     isArriving = false;
   }
   // Rolls there
@@ -440,6 +443,8 @@
     stillFrames = 0;
   }
   for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(sign, noticeHand, { passive: true, capture: true });
+  for (const sign of ["touchstart", "pointerdown", "keydown"]) addEventListener(sign, () => { caught = null; }, { passive: true, capture: true });
+  addEventListener("wheel", () => { wheeledAt = performance.now(); }, { passive: true, capture: true });
   // A roll that's interrupted carries on to the next magnet that way
   function letGo() {
     if (sentTo === null) return;
@@ -464,20 +469,37 @@
     // The way in, and the very end (the last words may be there), are left alone
     if (seen < magnets[0] - gap * .3 || seen > furthest - 1) rest = seen;
     const moved = seen - rest;
-    // Hardly moved: left there, and small moves add up until they count
-    if (Math.abs(moved) < gap * CLOSE) return isArriving ? rest : null;
+    // Hardly moved: left there a moment, so small moves can add up until they count, and then centred again
+    if (Math.abs(moved) < gap * CLOSE) return isArriving || performance.now() - movedAt > CENTRE_MS ? rest : null;
     if (!heading) return null;
     const slack = gap * .1;
     const isAhead = (one) => (one - seen) * heading >= -slack && !(Math.abs(one - rest) < 1 && moved * heading > 0);
     return (heading > 0 ? magnets : [...magnets].reverse()).find(isAhead) ?? null;
   }
 
+  // A flick coasts for a second or two. Once a magnet has caught it, the rest of that is soaked up, or it would be
+  // carried off to the next one. Anything that speeds up again is someone scrolling, and gets through. So does half the
+  // way to the next (or a little of it, while a wheel is still turning)
+  function isCoasting(ms, moved, gap) {
+    if (!caught) return false;
+    caught.soaked += Math.abs(moved);
+    const most = gap * (ms - wheeledAt < 100 ? .1 : .5);
+    if (pace > caught.pace * 1.3 + 40 || caught.soaked > most || ms - movedAt > STILL_MS) caught = null;
+    return !!caught;
+  }
+
   function followScroll(ms, passed) {
     const spot = clamp(ownSpot(), 0, furthest); // (Safari scrolls past the ends and springs back)
-    const moved = spot - own;
+    let moved = spot - own;
     own = spot;
     if (STILL.matches || !magnets.length) { seen = rest = own; lead = 0; return; }
     const gap = gapAt(seen);
+    pace += (Math.min(Math.abs(moved) / Math.max(passed, .001), gap * 12) - pace) * (1 - Math.exp(-passed * 25));
+    if (isCoasting(ms, moved, gap)) {
+      if (moved) movedAt = ms;
+      lead -= moved;
+      moved = 0;
+    }
     if (moved) {
       movedAt = ms;
       stillFrames = 0;
@@ -486,7 +508,6 @@
       turnedBack = moved * heading < 0 ? turnedBack + Math.abs(moved) : 0;
       if (!heading || turnedBack > 2) { heading = Math.sign(moved); turnedBack = 0; }
     }
-    pace += (Math.min(Math.abs(moved) / Math.max(passed, .001), gap * 12) - pace) * (1 - Math.exp(-passed * 25));
     lead = clamp(own + lead, 0, furthest) - own;
     seen = own + lead;
 
@@ -505,8 +526,13 @@
     // It gathers speed gently, and slows as fast as it has to
     pull += (wanted - pull) * (1 - Math.exp(-passed * (Math.abs(wanted) > Math.abs(pull) ? 9 : 60)));
 
-    // Counted as there before it has quite settled, or small slow turns of a wheel would each be pulled back
-    if (to !== null && sentTo === null && pace < gap * .1 && Math.abs(to - seen) < gap * CLOSE) { rest = to; isArriving = true; }
+    // Counted as there before it has quite settled, or small slow turns of a wheel would each be pulled back, and
+    // coasting would push it across and out the other side
+    if (to !== null && sentTo === null && !isArriving && pace < gap * .6 && Math.abs(to - seen) < gap * CLOSE) {
+      rest = to;
+      isArriving = true;
+      if (ms - movedAt < STILL_MS) caught = { pace, soaked: 0 };
+    }
 
     const step = pull * passed;
     if (to !== null && (Math.abs(to - seen) < .5 || (step * (to - seen) > 0 && Math.abs(step) >= Math.abs(to - seen)))) {
@@ -802,6 +828,7 @@ void main(){
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, SHEET_SIDE * CELL_PX, SHEET_SIDE * CELL_PX, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
 
     const behind = await background;
+    if (gl.isContextLost()) throw Error("the drawing was taken away");
     newTexture(1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, behind);
     behind.close?.();
