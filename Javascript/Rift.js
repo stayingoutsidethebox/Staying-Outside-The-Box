@@ -9,7 +9,7 @@
  *  1) SETUP
  *  2) THE PAGE ON SCREEN (home's stops, or a wheel's rows)
  *  3) GOING BETWEEN PAGES
- *  4) POINTER, KEYS, AND COMING TO REST
+ *  4) POINTER, KEYS, AND THE MAGNETS
  *  5) SOUND
  *  6) SEALS (how to open a sealed page)
  *  7) DRAWING THE RIFT (the shader)
@@ -70,6 +70,11 @@
   let rows = [];        // Wheel: { element, art, middle, height }
   let list = null;      // Wheel: what scrolls
   let screenHeight = 1; // One screen of the homepage's scrolling, in px
+  let stopWidth = 1;    // Home: how wide a stop is
+  let listHeight = 1;   // Wheel: how tall its window is
+  let furthest = 0;     // As far as the page (or list) scrolls
+  let magnets = [];     // Every place it can rest, from the top
+  let drawnAs = "";     // What the stops or rows were last placed for, so they're only moved when something changed
   let view = { width: 1, height: 1 };
 
   function setUp() {
@@ -88,7 +93,7 @@
         track.append(make("div"));
         // Tabbing to a stop rolls the wheel to it
         element.addEventListener("focus", () => {
-          if (element.matches(":focus-visible") && Math.abs(homeAt() - i) > .5) scrollTo(0, (APPROACH + i) * screenHeight);
+          if (element.matches(":focus-visible") && Math.abs(homeAt() - i) > .5) rollTo((APPROACH + i) * screenHeight);
         });
         return { element, link: element.matches("a") ? element : null, art: cellFor(element.querySelector("img")?.getAttribute("src")), seal: sealOn(element) };
       });
@@ -97,10 +102,10 @@
       list.scrollTop = 0;
       rows = [...list.children].map((item) => {
         const element = item.firstElementChild;
-        element.addEventListener("focus", () => {
-          if (element.matches(":focus-visible")) item.scrollIntoView({ block: "center" });
-        });
-        return { item, element, art: cellFor(element.dataset.art), seal: sealOn(element), middle: 0, height: 1 };
+        const row = { item, element, art: cellFor(element.dataset.art), seal: sealOn(element), middle: 0, height: 1 };
+        // (Listened for on the row, since a line of fine print has its links further in)
+        item.addEventListener("focusin", (event) => { if (event.target.matches(":focus-visible")) rollTo(row.middle - listHeight / 2); });
+        return row;
       });
     } else {
       for (const button of main.querySelectorAll("[data-toggle]")) {
@@ -116,31 +121,39 @@
   function measure() {
     const box = canvas.getBoundingClientRect();
     view = { width: box.width || innerWidth, height: box.height || innerHeight };
-    if (isHome) screenHeight = main.querySelector(".track").lastElementChild.offsetHeight || view.height;
+    if (isHome) {
+      screenHeight = main.querySelector(".track").lastElementChild.offsetHeight || view.height;
+      stopWidth = stops[0].element.offsetWidth;
+    }
     for (const row of rows) {
       row.height = row.item.offsetHeight;
       row.middle = row.item.offsetTop + row.height / 2;
     }
+    listHeight = list?.clientHeight || view.height;
+    furthest = Math.max(0, list ? list.scrollHeight - listHeight : ROOT.scrollHeight - innerHeight);
+    magnets = (isHome ? stops.map((stop, i) => (APPROACH + i) * screenHeight)
+      // (Headings on a wheel are passed over)
+      : rows.filter(({ element }) => !element.matches("h2")).map(({ middle }) => middle - listHeight / 2)).map((spot) => clamp(spot, 0, furthest));
+    drawnAs = "";
   }
-  // Turning a phone or resizing the window changes how tall everything is, so what was in the middle is put back there
+  // Turning a phone or resizing the window changes how tall everything is, so what was in the middle (or on its way
+  // there) is put back there
   let middleRow = null;       // Wheel: the row in the middle, kept every frame
-  let middleStop = 0;         // Home: how far down it is, in screens, kept every frame
   addEventListener("resize", () => {
-    const screens = middleStop, wasTall = screenHeight, row = rows.includes(middleRow) ? middleRow : null, wasAt = row?.middle;
+    const wasTall = screenHeight, screens = scrollSpot() / wasTall;
+    const row = rows.includes(middleRow) ? middleRow : null, wasAt = row?.middle;
     measure();
     if (isHome && screenHeight !== wasTall) goTo(screens * screenHeight);
-    else if (row && row.middle !== wasAt) goTo(row.middle - list.clientHeight / 2);
-    else return;
-    comeToRest();
+    else if (row && row.middle !== wasAt) goTo(row.middle - listHeight / 2);
   });
   document.fonts?.ready.then(() => {
-    const wasFirst = list && Math.abs(list.scrollTop - firstSpot()) < 2;
+    const wasFirst = list && Math.abs(seen - firstSpot()) < 2;
     measure();
-    if (wasFirst) { goTo(firstSpot()); comeToRest(); }
+    if (wasFirst) goTo(firstSpot());
   });
 
   // Which stop is in the middle, as a number that slides between them (below 0 on the way in)
-  const homeAt = () => scrollY / screenHeight - APPROACH;
+  const homeAt = () => seen / screenHeight - APPROACH;
   const currentStop = () => clamp(Math.round(homeAt()), 0, stops.length - 1);
   const riftIsOpen = () => isHome && homeAt() > -.5;
   /* #endregion 2) THE PAGE ON SCREEN */
@@ -158,8 +171,8 @@
   const openedAt = Date.now();
   let here = plain(location.pathname);
 
-  const scrollSpot = () => (list ? list.scrollTop : scrollY);
-  const goTo = (spot) => { if (list) list.scrollTop = spot; else scrollTo(0, spot); };
+  // Where this page is, or the stop (or row) it's still rolling to
+  const scrollSpot = () => (kind === "page" ? scrollY : sentTo ?? (magnets.length ? nextMagnet(gapAt(seen)) : null) ?? seen);
   const isPage = (path) => !/\.(jpe?g|png|webp|svg|mp3)$/i.test(path); // (Pictures open the ordinary way)
 
   function readPage(path) {
@@ -180,6 +193,7 @@
 
   // Reads the pages this one links to while nothing else is happening, so a click opens at once
   function readAhead() {
+    if (navigator.connection?.saveData) return; // (Someone is saving their data)
     const wait = window.requestIdleCallback || ((run) => setTimeout(run, 600));
     wait(() => main.querySelectorAll("a[href]").forEach((link) => {
       if (link.origin === location.origin && isPage(link.pathname)) readPage(link.pathname).catch(() => {});
@@ -235,14 +249,9 @@
     setUp();
     readAhead();
 
-    // Coming back lands where it was left, or on the stop the page belongs to
-    let spot = isReturning ? spots.get(here) : undefined;
-    if (isHome && !(spot > screenHeight)) {
-      const stop = stops.findIndex(({ link }) => link && from.startsWith(plain(link.pathname)));
-      spot = stop < 0 ? spot : (APPROACH + stop) * screenHeight;
-    }
-    goTo(spot ?? firstSpot());
-    comeToRest();
+    // Coming back lands on the stop the page belongs to, or where it was left
+    const stop = stops.findIndex(({ link }) => link && from.startsWith(plain(link.pathname)));
+    goTo(stop >= 0 ? magnets[stop] : (isReturning ? spots.get(here) : undefined) ?? firstSpot());
 
     const cameFrom = isReturning && [...main.querySelectorAll("a[href]")].find((link) => from.startsWith(plain(link.pathname)) && link.origin === location.origin && !link.matches(".tool") && link.pathname !== "/");
     (cameFrom || main.querySelector("h1[tabindex]"))?.focus({ preventScroll: true });
@@ -279,7 +288,7 @@
     restStars(true);
   });
   addEventListener("pageshow", () => {
-    isLeaving = false;
+    isLeaving = isTouched = isPressed = false;
     ROOT.classList.remove("leaving");
     restStars(false);
   });
@@ -287,7 +296,7 @@
 
 
   /*====================================================================
-   * #region 4) POINTER, KEYS, AND COMING TO REST
+   * #region 4) POINTER, KEYS, AND THE MAGNETS
    *==================================================================*/
   const aim = { x: 0, y: 0 };
   let lastMoved = performance.now(); // The last sign of anyone
@@ -347,10 +356,22 @@
     aim.x = event.clientX / view.width - .5;
     aim.y = .5 - event.clientY / view.height;
     if (event.pointerType === "touch") return;
-    const isOver = !event.target.closest?.("a, button, footer") && isInRift(event.clientX, event.clientY);
-    ROOT.classList.toggle("onRift", isOver);
-    stops.forEach(({ element }, i) => element.classList.toggle("hot", isOver && i === currentStop()));
-  });
+    mouse = event.target.closest?.("a, button, footer") ? null : { x: event.clientX, y: event.clientY };
+    if (!event.buttons) isPressed = false;
+  }, { passive: true });
+
+  // The stop beside the rift lights up while the mouse is over it. Looked at every frame, since the stops can roll by
+  // under a mouse that isn't moving
+  let mouse = null;           // Where it is, unless it's on something of its own
+  let hotStop = null;
+  function warmStop() {
+    const hot = mouse && isInRift(mouse.x, mouse.y) ? stops[currentStop()].element : null;
+    if (hot === hotStop) return;
+    hotStop?.classList.remove("hot");
+    hot?.classList.add("hot");
+    ROOT.classList.toggle("onRift", !!hot);
+    hotStop = hot;
+  }
 
   for (const sign of ["pointermove", "pointerdown", "touchmove", "wheel", "keydown"]) {
     addEventListener(sign, () => { lastMoved = performance.now(); }, { passive: true });
@@ -363,83 +384,171 @@
   // On a wheel only the list scrolls, and the browser's own keys don't reach it, so they're handled here
   const KEY_ROWS = { ArrowDown: 1, ArrowUp: -1, PageDown: 4, " ": 4, PageUp: -4, End: Infinity, Home: -Infinity };
   function rollByKey(event) {
-    if (event.ctrlKey || event.metaKey || event.altKey || !(event.key in KEY_ROWS)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || !(event.key in KEY_ROWS) || !magnets.length) return;
     if (event.key === " " && event.target.closest?.("button")) return;
     event.preventDefault();
-    const spots = restingSpots();
     // Counted from where it's going, so a held key keeps rolling
-    const spot = goingTo ?? list.scrollTop;
-    const nearest = spots.reduce((best, one, i) => (Math.abs(one - spot) < Math.abs(spots[best] - spot) ? i : best), 0);
+    const spot = sentTo ?? seen;
+    const nearest = magnets.reduce((best, one, i) => (Math.abs(one - spot) < Math.abs(magnets[best] - spot) ? i : best), 0);
     const step = event.key === " " && event.shiftKey ? -4 : KEY_ROWS[event.key];
-    const to = clamp(spots[clamp(nearest + step, 0, spots.length - 1)], 0, list.scrollHeight - list.clientHeight);
-    if (STILL.matches) goTo(to);
-    else glide = { from: list.scrollTop, to, start: performance.now(), lasts: 320 };
+    rollTo(magnets[clamp(nearest + step, 0, magnets.length - 1)]);
   }
 
-  // Once scrolling stops, the page glides on to the next stop (or row) in the direction it was going. The browser's
-  // own snapping isn't used: it pulls back every small turn of a mouse wheel, until the page can't be scrolled at all.
-  const REST_AFTER_MS = 140;
-  let rest = 0;               // The last place it came to rest
-  let scrolledAt = 0;         // When it last moved, 0 once that's been dealt with
+  // Every stop (or row) is a magnet. It's always pulling: hardly at all from halfway, harder the closer it is, and
+  // softly at the end. Someone scrolling fast goes straight past them.
+  // The browser's own scrolling is left alone while it moves, because setting it stops it dead. The pull is added to
+  // what's seen instead ("lead"), and becomes the browser's own place once nothing has moved for a moment.
+  const PULL = .7;            // How hard it pulls,
+  const NEAR = .2;            // and how close it's strongest, both as parts of the way between two magnets
+  const CLOSE = .03;          // This close to one counts as being there
+  const CENTRE_MS = 600;      // Left a little off a magnet for this long, it's centred
+  const STILL_MS = 120;       // Nothing has scrolled for this long: the browser's own place can be set
+  let own = 0;                // Where the browser's scrolling is
+  let lead = 0;               // How far the magnets have pulled what's seen from there
+  let seen = 0;               // The two together
+  let rest = 0;               // The last magnet it came to rest on
+  let isArriving = false;     // Close enough to that one to count, and still settling onto it
+  let caught = null;          // It landed there while the page was still coasting: { pace, soaked }
+  let heading = 0;            // Which way it's being scrolled: 1 down, -1 up
+  let turnedBack = 0;         // How far it has gone the other way since
+  let pace = 0;               // How fast it's being scrolled, in px a second
+  let pull = 0;               // How fast the magnet is moving it
+  let sentTo = null;          // A key, or the Tab key, sent it to this spot
+  let movedAt = 0;            // When it was last scrolled, or touched
+  let wheeledAt = 0;          // When a wheel (or a trackpad) last turned
   let stillFrames = 0;        // Frames drawn since then: on a slow device, one can take longer than the wait
-  let glide = null;           // { from, to, start, lasts }
-  let isHeld = false;         // A finger is on it
+  let isTouched = false;      // A finger is on it
+  let isPressed = false;      // A mouse button is down on it. A link mustn't slide out from under a click
 
-  const comeToRest = () => { rest = scrollSpot(); scrolledAt = 0; glide = null; };
+  const firstSpot = () => (kind === "wheel" ? magnets[0] ?? 0 : 0);
+  const ownSpot = () => (list ? list.scrollTop : scrollY);
+  const setOwn = (spot) => { if (list) list.scrollTop = spot; else scrollTo(0, spot); };
 
-  // Every place it can rest. Headings on a wheel are passed over
-  function restingSpots() {
-    if (isHome) return stops.map((stop, i) => (APPROACH + i) * screenHeight);
-    return rows.filter(({ element }) => !element.matches("h2")).map(({ middle }) => middle - list.clientHeight / 2);
+  // Straight there, at rest
+  function goTo(spot) {
+    setOwn(spot);
+    own = seen = rest = clamp(ownSpot(), 0, furthest);
+    lead = pull = pace = heading = turnedBack = 0;
+    sentTo = caught = null;
+    isArriving = false;
   }
-  const firstSpot = () => (kind === "wheel" ? Math.max(0, restingSpots()[0]) : 0);
+  // Rolls there
+  function rollTo(spot) {
+    if (STILL.matches) goTo(spot);
+    else sentTo = clamp(spot, 0, furthest);
+  }
 
-  function noticeScroll() {
-    if (glide || kind === "page") return;
-    scrolledAt = performance.now();
+  function noticeHand() {
+    movedAt = performance.now();
     stillFrames = 0;
   }
-  addEventListener("scroll", noticeScroll, { passive: true, capture: true });
-
+  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(sign, noticeHand, { passive: true, capture: true });
+  for (const sign of ["touchstart", "pointerdown", "keydown"]) addEventListener(sign, () => { caught = null; }, { passive: true, capture: true });
+  addEventListener("wheel", () => { wheeledAt = performance.now(); }, { passive: true, capture: true });
+  // A roll that's interrupted carries on to the next magnet that way
   function letGo() {
-    if (!glide) return;
-    glide = null;
-    scrolledAt = performance.now();
-    stillFrames = 0;
+    if (sentTo === null) return;
+    heading = Math.sign(sentTo - seen) || heading;
+    sentTo = null;
   }
-  let goingTo = null;         // Where a key found the glide heading
-  for (const sign of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-    addEventListener(sign, () => { goingTo = glide?.to ?? null; letGo(); }, { passive: true, capture: true });
-  }
-  addEventListener("touchstart", () => { isHeld = true; }, { passive: true });
-  for (const sign of ["touchend", "touchcancel"]) addEventListener(sign, (event) => { isHeld = event.touches.length > 0; }, { passive: true });
+  for (const sign of ["wheel", "touchstart", "pointerdown"]) addEventListener(sign, letGo, { passive: true, capture: true });
+  addEventListener("keydown", (event) => { if (isHome && event.key in KEY_ROWS) letGo(); }, { passive: true, capture: true }); // (There the browser scrolls)
+  for (const sign of ["touchstart", "touchend", "touchcancel"]) addEventListener(sign, (event) => { isTouched = event.touches.length > 0; }, { passive: true, capture: true });
+  addEventListener("pointerdown", (event) => { isPressed = event.pointerType === "mouse" && event.button === 0; }, { passive: true, capture: true });
+  for (const sign of ["pointerup", "pointercancel", "blur"]) addEventListener(sign, () => { isPressed = false; }, { passive: true });
 
-  function glideToRest(ms) {
-    if (glide) {
-      const along = clamp((ms - glide.start) / glide.lasts);
-      goTo(glide.from + (glide.to - glide.from) * ease(along));
-      if (along === 1) comeToRest();
-      return;
-    }
-    if (!scrolledAt || isHeld || STILL.matches || ++stillFrames < 4 || ms - scrolledAt < REST_AFTER_MS) return;
-    scrolledAt = 0;
-    const spot = scrollSpot(), spots = restingSpots();
-    const gap = isHome ? screenHeight : view.height * .2;
-    // On the way in, and past the last one, it's left alone
-    if (!spots.length || spot < spots[0] - gap * .3 || spot > spots[spots.length - 1] + gap * .12) { rest = spot; return; }
-    const moved = spot - rest;
-    // Hardly moved: left there, and small moves add up until they count. It's never pulled back
-    if (Math.abs(moved) < gap * .03) return;
-    const slack = gap * .1;   // Just past the next one still counts as there
-    const to = moved > 0
-      ? spots.find((one) => one > rest + 1 && one >= spot - slack) ?? spots[spots.length - 1]
-      : spots.reverse().find((one) => one < rest - 1 && one <= spot + slack) ?? spots[spots.length - 1];
-    if (Math.abs(to - spot) < 1) { rest = spot; return; }
-    // A step back to one just passed happens once. Whatever comes next is counted from there
-    if ((to - spot) * moved < 0) rest = to;
-    glide = { from: spot, to, start: ms, lasts: 260 + 340 * Math.min(1, Math.abs(to - spot) / gap) };
+  // How far apart the magnets on either side of this spot are
+  function gapAt(spot) {
+    const next = magnets.findIndex((one) => one > spot);
+    return next > 0 ? magnets[next] - magnets[next - 1] : isHome ? screenHeight : view.height * .2;
   }
-  /* #endregion 4) POINTER, KEYS, AND COMING TO REST */
+
+  // The magnet it's being pulled to, or null. Always the next one the way it's going, never back the way it came:
+  // pulling back every small turn of a mouse wheel would leave it stuck. Only one that's just been passed pulls back
+  function nextMagnet(gap) {
+    // The way in, and the very end (the last words may be there), are left alone
+    if (seen < magnets[0] - gap * .3 || seen > furthest - 1) rest = seen;
+    const moved = seen - rest;
+    // Hardly moved: left there a moment, so small moves can add up until they count, and then centred again
+    if (Math.abs(moved) < gap * CLOSE) return isArriving || performance.now() - movedAt > CENTRE_MS ? rest : null;
+    if (!heading) return null;
+    const slack = gap * .1;
+    const isAhead = (one) => (one - seen) * heading >= -slack && !(Math.abs(one - rest) < 1 && moved * heading > 0);
+    return (heading > 0 ? magnets : [...magnets].reverse()).find(isAhead) ?? null;
+  }
+
+  // A flick coasts for a second or two. Once a magnet has caught it, the rest of that is soaked up, or it would be
+  // carried off to the next one. Anything that speeds up again is someone scrolling, and gets through. So does half the
+  // way to the next (or a little of it, while a wheel is still turning)
+  function isCoasting(ms, moved, gap) {
+    if (!caught) return false;
+    caught.soaked += Math.abs(moved);
+    const most = gap * (ms - wheeledAt < 100 ? .1 : .5);
+    if (pace > caught.pace * 1.3 + 40 || caught.soaked > most || ms - movedAt > STILL_MS) caught = null;
+    return !!caught;
+  }
+
+  function followScroll(ms, passed) {
+    const spot = clamp(ownSpot(), 0, furthest); // (Safari scrolls past the ends and springs back)
+    let moved = spot - own;
+    own = spot;
+    if (STILL.matches || !magnets.length) { seen = rest = own; lead = 0; return; }
+    const gap = gapAt(seen);
+    pace += (Math.min(Math.abs(moved) / Math.max(passed, .001), gap * 12) - pace) * (1 - Math.exp(-passed * 25));
+    if (isCoasting(ms, moved, gap)) {
+      if (moved) movedAt = ms;
+      lead -= moved;
+      moved = 0;
+    }
+    if (moved) {
+      movedAt = ms;
+      stillFrames = 0;
+      isArriving = false;
+      // A pixel or two the other way is only a shaky finger
+      turnedBack = moved * heading < 0 ? turnedBack + Math.abs(moved) : 0;
+      if (!heading || turnedBack > 2) { heading = Math.sign(moved); turnedBack = 0; }
+    }
+    lead = clamp(own + lead, 0, furthest) - own;
+    seen = own + lead;
+
+    const isStill = ms - movedAt > STILL_MS && ++stillFrames >= 4 && !isTouched && !isPressed;
+    const to = sentTo ?? (isTouched || isPressed ? null : nextMagnet(gap));
+    let wanted = 0;
+    if (to !== null) {
+      const away = to - seen, far = Math.abs(away) / gap;
+      if (sentTo !== null) wanted = away * 14;
+      else {
+        wanted = Math.sign(away) * gap * PULL * far / (far * far + NEAR * NEAR) / (1 + (pace / gap) ** 2);
+        // One just passed is a brake while it's still being scrolled, and only pulls back after that
+        if (away * heading < 0 && !isStill) wanted = clamp(wanted, -pace * .4, pace * .4);
+      }
+    } else if (!isStill && (own === 0 || own === furthest)) wanted = -lead * 6; // (The browser is at its end, so what's seen goes there too)
+    // It gathers speed gently, and slows as fast as it has to
+    pull += (wanted - pull) * (1 - Math.exp(-passed * (Math.abs(wanted) > Math.abs(pull) ? 9 : 60)));
+
+    // Counted as there before it has quite settled, or small slow turns of a wheel would each be pulled back, and
+    // coasting would push it across and out the other side
+    if (to !== null && sentTo === null && !isArriving && pace < gap * .6 && Math.abs(to - seen) < gap * CLOSE) {
+      rest = to;
+      isArriving = true;
+      if (ms - movedAt < STILL_MS) caught = { pace, soaked: 0 };
+    }
+
+    const step = pull * passed;
+    if (to !== null && (Math.abs(to - seen) < .5 || (step * (to - seen) > 0 && Math.abs(step) >= Math.abs(to - seen)))) {
+      seen = rest = to;
+      pull = 0;
+      sentTo = null;
+    } else seen = clamp(seen + step, 0, furthest);
+    lead = seen - own;
+
+    if (lead && (isStill || sentTo !== null)) {
+      setOwn(seen);
+      own = clamp(ownSpot(), 0, furthest);
+      lead = seen - own;
+    }
+  }
+  /* #endregion 4) POINTER, KEYS, AND THE MAGNETS */
 
 
   /*====================================================================
@@ -571,12 +680,19 @@ void main(){
   float d=abs(x)-W*taper*rag-into*into*1.6*max(aspect,1.);
   d+=max(0.,abs(p.y)-H)*(1.-into);
   d=max(d,-1.);
+  // Each side is only worked out where it shows: that's most of the work saved
+  vec3 dark=vec3(0.), inner=vec3(0.);
   // Outside: the dark. The dust that falls in is the stars' (Active Starfield.js)
+  if(d>-.003){
   float halo=exp(-max(d,0.)*mix(30.,5.5,grow)), near=exp(-max(d,0.)*26.);
-  vec3 dark=texture2D(bg, p/max(1.,aspect)*.94+.5+aim*.01).rgb*(.55+halo*vec3(1.6,.9,2.6));
-  float vein=abs(fbm(p*5.+vec2(side,time*.03))-.5);
-  dark+=smoothstep(.022,.0,vein)*exp(-max(d,0.)*11.)*grow*vec3(.75,.3,1.3)*(1.+crack);
+  dark=texture2D(bg, p/max(1.,aspect)*.94+.5+aim*.01).rgb*(.55+halo*vec3(1.6,.9,2.6));
+  if(grow>0.){
+    float vein=abs(fbm(p*5.+vec2(side,time*.03))-.5);
+    dark+=smoothstep(.022,.0,vein)*exp(-max(d,0.)*11.)*grow*vec3(.75,.3,1.3)*(1.+crack);
+  }
   dark+=halo*vec3(.2,.05,.42)*(.8+.25*beat)+near*vec3(.45,.18,.95);
+  }
+  if(d<.003){
   // Inside: a void that moves, with the pages' pictures rolling up through it
   vec2 q=p-vec2(mid*(1.-into),0.)+aim*.03; vec2 w=vec2(fbm(q*3.+time*.06),fbm(q*3.-time*.05+9.));
   float neb=fbm(q*2.6+w*1.8+vec2(0.,-page*.7-time*.04));
@@ -586,7 +702,7 @@ void main(){
   float cell=o<-.5?cells.x:o>.5?cells.z:cells.y;
   vec2 uv=vec2((q.x+(w.x-.5)*.05)/.8+.5, .5-e*.95/.8+(w.y-.5)*.03);
   float frame=smoothstep(.5,.34,abs(e))*smoothstep(.56,.4,abs(uv.x-.5))*(1.-into);
-  vec3 inner=deep;
+  inner=deep;
   if(cell>=0.) inner=mix(inner,stain(cellArt(cell,vec2(uv.x,1.-uv.y)))+deep*.3,frame*.92);
   else if(cell>-1.5) inner=mix(inner,vec3(.55,.1,.2)*h2(floor(gl_FragCoord.xy/3.)+floor(time*14.))+deep*.2,frame*.55);
   // Through the rift, the picture behind the middle link
@@ -598,6 +714,7 @@ void main(){
   if(watch>.004) inner=eyes(inner,q/mix(1.,1.7,into));
   inner+=exp(d*55.)*vec3(.5,.18,.95)*(1.-into);
   inner+=crack*crack*vec3(.55,.35,.8)*exp(-abs(d)*9.);
+  }
   vec3 c=mix(dark,inner,smoothstep(.003,-.003,d));
   float edge=.0035/(abs(d)+.0035); c+=edge*edge*vec3(1.1,.85,1.35)*(1.-into*.8)*(.8+.35*beat+crack)+edge*vec3(.35,.08,.75)*.55;
   // Before it opens, it's only a spark
@@ -634,18 +751,33 @@ void main(){
     return picture;
   }
 
+  // A picture's middle, as a square this many px wide. Most browsers can do it away from the page, so nothing stops
+  // for it. The canvas is for the rest
+  async function squareOf(address, px) {
+    try {
+      const whole = await createImageBitmap(await (await fetch(address)).blob());
+      const side = Math.min(whole.width, whole.height);
+      const square = await createImageBitmap(whole, (whole.width - side) / 2, (whole.height - side) / 2, side, side, { resizeWidth: px, resizeHeight: px, resizeQuality: "high" });
+      whole.close();
+      if (square.width === px) return square;
+    } catch { /* (The canvas, then) */ }
+    const picture = await loadPicture(address);
+    const square = make("canvas");
+    square.width = square.height = px;
+    const side = Math.min(picture.width, picture.height);
+    square.getContext("2d").drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, px, px);
+    return square;
+  }
+
   async function addPicture(address) {
     const cell = cells.get(address);
     if (cell.number >= SHEET_SIDE * SHEET_SIDE) return console.warn("No room on the rift's sheet for", address);
     try {
-      const picture = await loadPicture(address);
-      const square = make("canvas");
-      square.width = square.height = CELL_PX;
-      const side = Math.min(picture.width, picture.height);
-      square.getContext("2d").drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, CELL_PX, CELL_PX);
+      const square = await squareOf(address, CELL_PX);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, sheet);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, cell.number % SHEET_SIDE * CELL_PX, Math.floor(cell.number / SHEET_SIDE) * CELL_PX, gl.RGB, gl.UNSIGNED_BYTE, square);
+      square.close?.();
       cell.isReady = true;
     } catch (error) {
       console.warn("Couldn't load a picture for the rift:", address, error);
@@ -664,17 +796,25 @@ void main(){
 
   async function startDrawing() {
     if (!gl) throw Error("no WebGL");
+    // The site's background, no larger than this screen can use
+    const background = squareOf(BACKGROUND, isSmall ? 1024 : 2048);
+    background.catch(() => {}); // (Waited for below)
     const compile = (type, source) => {
       const shader = gl.createShader(type);
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
       return shader;
     };
     const program = gl.createProgram();
+    const drawing = compile(gl.FRAGMENT_SHADER, SHADER);
     gl.attachShader(program, compile(gl.VERTEX_SHADER, "attribute vec2 a; void main(){ gl_Position=vec4(a,0,1); }"));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, SHADER));
+    gl.attachShader(program, drawing);
     gl.linkProgram(program);
+    // Asking how it went stops the page until the graphics card is done, so where the browser can say when that is, it's
+    // asked then
+    const progress = gl.getExtension("KHR_parallel_shader_compile");
+    while (progress && !gl.isContextLost() && !gl.getProgramParameter(program, progress.COMPLETION_STATUS_KHR)) await new Promise((done) => setTimeout(done, 20));
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getShaderInfoLog(drawing) || gl.getProgramInfoLog(program) || "the drawing was taken away");
     gl.useProgram(program);
 
     // One triangle that covers the screen
@@ -687,13 +827,11 @@ void main(){
     sheet = newTexture(0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, SHEET_SIDE * CELL_PX, SHEET_SIDE * CELL_PX, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
 
-    // The site's background, no larger than this screen can use
-    const picture = await loadPicture(BACKGROUND);
-    const small = make("canvas");
-    small.width = small.height = isSmall ? 1024 : 2048;
-    small.getContext("2d").drawImage(picture, 0, 0, small.width, small.height);
+    const behind = await background;
+    if (gl.isContextLost()) throw Error("the drawing was taken away");
     newTexture(1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, small);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, behind);
+    behind.close?.();
 
     const found = {};
     for (const name of UNIFORMS) found[name] = gl.getUniformLocation(program, name);
@@ -765,17 +903,23 @@ void main(){
   let isHeldBack = false;     // The browser is what's slow, not the drawing
 
   function placeStops(y, stopAt) {
+    if (drawnAs === (drawnAs = "home " + y)) return;
     title.style.opacity = clamp(1 - y * 1.6);
     lines[0].style.opacity = clamp(1 - Math.abs(y - .1) * 3.2);
     lines[1].style.opacity = clamp(1.25 - Math.abs(y - .72) * 4);
     lines[2].style.opacity = clamp(1.25 - Math.abs(y - 1.2) * 4.6);
 
-    const width = stops[0].element.offsetWidth;
+    const width = stopWidth;
     const half = halfWidth() * view.height;
     // Beside the rift, or as far over as the screen goes
     const out = Math.min(half + width * .62, view.width * .5 - width * .5 - 6);
-    stops.forEach(({ element }, i) => {
-      const angle = clamp((i - stopAt) * 1.05, -1.7, 1.7);
+    stops.forEach((stop, i) => {
+      const { element } = stop, turned = (i - stopAt) * 1.05;
+      const angle = clamp(turned, -1.7, 1.7);
+      // Turned as far as it goes and out of view: placed once, on that side, and left alone
+      const away = turned === angle ? "" : `${angle} ${out}`;
+      if (away && stop.away === away) return;
+      stop.away = away;
       const depth = Math.cos(angle);
       const side = i % 2 ? 1 : -1;
       // One that's out of view is only see-through, never hidden, so the Tab key can still reach it
@@ -788,16 +932,23 @@ void main(){
 
   // Big in the middle, smaller and tipped away toward the edges. Returns the row in the middle
   function placeRows() {
-    const middle = list.scrollTop + list.clientHeight / 2;
+    if (drawnAs === (drawnAs = `wheel ${seen} ${lead}`)) return middleRow;
+    const middle = seen + listHeight / 2;
     let nearest = null, best = Infinity;
     for (const row of rows) {
-      // (Headings have shorter rows, but turn at the same pace)
-      const pace = Math.max(row.height, view.height * .2);
-      const away = (row.middle - middle) / pace;
+      // (Headings have shorter rows, but turn at the same rate)
+      const turning = Math.max(row.height, view.height * .2);
+      const away = (row.middle - middle) / turning;
       const far = Math.abs(away);
       if (far < best) { best = far; nearest = row; }
-      if (far > 5) { row.element.style.opacity = 0; continue; }
-      row.element.style.transform = `translateY(${-away * far * pace * .11}px) rotateX(${clamp(-away * 24, -70, 70)}deg) scale(${clamp(1.08 - far * .3, .2, 1.08)})`;
+      // (Off the screen by then, so it's hidden once and left alone)
+      if (far > 3.2) {
+        if (!row.isAway) row.element.style.opacity = 0;
+        row.isAway = true;
+        continue;
+      }
+      row.isAway = false;
+      row.element.style.transform = `translateY(${-lead - away * far * turning * .11}px) rotateX(${clamp(-away * 24, -70, 70)}deg) scale(${clamp(1.08 - far * .3, .2, 1.08)})`;
       row.element.style.opacity = clamp(1.12 - far * .36);
     }
     return nearest;
@@ -811,17 +962,17 @@ void main(){
     const time = STILL.matches ? 8 : ms / 1000;
     const follow = (key, to, speed) => { now[key] += (to - now[key]) * (STILL.matches ? 1 : 1 - Math.exp(-passed * speed)); };
 
-    const y = isHome ? scrollY / screenHeight : APPROACH;
+    if (kind !== "page") followScroll(ms, passed);
+    const y = isHome ? seen / screenHeight : APPROACH;
     const stopAt = isHome ? y - APPROACH : 0;
     const grow = ease(clamp((y - .15) / 1.15));
     const n = isHome ? currentStop() : 0;
     const isNarrow = view.width < 700;
-    glideToRest(ms);
     // (On a page to read, the picture behind it is the page's own: main data-art)
     const middleOne = isHome ? stops[n] : list ? placeRows() : { art: cellFor(main.dataset.art) };
-    middleStop = y;
     middleRow = middleOne;
     if (isHome) placeStops(y, stopAt);
+    warmStop();
 
     const isSealed = isHome && (!stops[n].link || stops[n].seal);
     follow("shift", riftIsOpen() ? (n % 2 ? -1 : 1) * (isNarrow ? view.width / view.height * .15 : .035) : 0, 4);
@@ -851,10 +1002,14 @@ void main(){
     }
     const near = (number) => Math.round(number * 1000) / 1000;
     window.STARFIELD?.sendRift?.({ mid: near(now.shift), half: near(halfWidth() * grow * now.thin), tall: near(.012 + .478 * grow), into: near(now.into) });
-    if (at && !window.Room?.isCovering()) draw({ ms, passed, time, grow, stopAt, beat });
+    // (A very fast screen draws every other frame while nobody is doing anything)
+    const isResting = ms - Math.max(movedAt, lastMoved) > 1000 && ms - drawnAt < 10;
+    if (at && !isResting && !window.Room?.isCovering()) draw({ ms, passed, time, grow, stopAt, beat });
   }
 
+  let drawnAt = 0;
   function draw({ ms, passed, time, grow, stopAt, beat }) {
+    drawnAt = ms;
     // A slow device gets a softer picture, not a slower page
     slowness = slowness * .95 + passed * .05;
     if (slowness < .024) slowSince = ms;
@@ -903,7 +1058,6 @@ void main(){
   now.into = isHome ? 0 : 1;
   setUp();
   goTo(history.state?.spot ?? firstSpot());
-  comeToRest();
   readAhead();
   requestAnimationFrame(frame);
   startDrawing().catch(cannotDraw);
