@@ -10,3 +10,40 @@ https://:site.:account.workers.dev/*
   Cache-Control: public, max-age=3600, stale-while-revalidate=86400
 /*.woff2
   Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+# Cloudflare doesn't say what letters a page is written in unless it's told. (Each page says so itself too, at its
+# top.) A line for each page, since the folders have pictures in them, which this would spoil
+/
+  Content-Type: text/html; charset=utf-8
+/privacy%20and%20terms
+  Content-Type: text/html; charset=utf-8
+/Menu/
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/
+  Content-Type: text/html; charset=utf-8
+/Menu/ICSD/
+  Content-Type: text/html; charset=utf-8
+/Menu/ICSD/B1C1
+  Content-Type: text/html; charset=utf-8
+/Menu/Library/
+  Content-Type: text/html; charset=utf-8
+/Menu/Socials/
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Characters/
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Characters/elena
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Characters/iris
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Characters/roman
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Characters/sage
+  Content-Type: text/html; charset=utf-8
+/Menu/Continuity/Images/
+  Content-Type: text/html; charset=utf-8
+/Menu/ICSD/Quotes/
+  Content-Type: text/html; charset=utf-8
+/Menu/Library/Book%20of%20Blood/
+  Content-Type: text/html; charset=utf-8
+/Menu/Library/Book%20of%20Blood/cyterax
+  Content-Type: text/html; charset=utf-8
